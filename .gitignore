@@ -1,0 +1,27 @@
+# Gradle / Build
+.gradle/
+**/build/
+**/out/
+**/.classpath
+**/.project
+**/.settings/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Minecraft runtime
+**/run/
+**/run-client*/
+**/run-server*/
+**/logs/
+**/crash-reports/
+**/world/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

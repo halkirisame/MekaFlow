@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "stopResources": [
+    "item:minecraft:raw_copper",
+    "item:minecraft:raw_gold",
+    "item:minecraft:raw_iron",
+    "item:minecraft:copper_ingot",
+    "item:minecraft:gold_ingot",
+    "item:minecraft:iron_ingot",
+    "item:minecraft:coal",
+    "item:minecraft:redstone",
+    "item:minecraft:cobblestone",
+    "fluid:minecraft:water",
+    "fluid:minecraft:lava",
+
+    "item:mekanism:raw_osmium",
+    "item:mekanism:raw_uranium",
+    "item:mekanism:osmium_ingot",
+    "item:mekanism:uranium_ingot",
+    "item:mekanism:fluorite_gem",
+    "item:mekanism:salt",
+    "fluid:mekanism:brine",
+    "fluid:mekanism:lithium",
+    "mek_gas:mekanism:chlorine",
+    "mek_gas:mekanism:hydrogen",
+    "mek_gas:mekanism:oxygen",
+
+    "item:ae2:certus_quartz_crystal",
+    "item:ae2:charged_certus_quartz_crystal",
+    "item:ae2:fluix_crystal",
+    "item:ae2:certus_quartz_dust",
+    "item:ae2:fluix_dust",
+    "item:ae2:silicon"
+  ]
+}

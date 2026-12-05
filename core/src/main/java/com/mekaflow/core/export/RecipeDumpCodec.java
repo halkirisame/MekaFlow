@@ -9,12 +9,10 @@ import com.google.gson.JsonParser;
 import com.mekaflow.core.math.BigRational;
 import com.mekaflow.core.model.AccuracyLevel;
 import com.mekaflow.core.model.IngredientSlot;
-import com.mekaflow.core.model.MachineTier;
 import com.mekaflow.core.model.NormalizedRecipe;
 import com.mekaflow.core.model.OutputSlot;
 import com.mekaflow.core.model.ProcessSpec;
 import com.mekaflow.core.model.ResourceKey;
-import com.mekaflow.core.model.UpgradeFormulas;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Reader;
@@ -22,6 +20,7 @@ import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -54,6 +53,8 @@ public final class RecipeDumpCodec {
                 for (ResourceKey key : slot.candidates()) {
                     names.put(key.canonicalId(), key.displayName());
                 }
+                slot.remainders().values().forEach(
+                        left -> names.put(left.resource().canonicalId(), left.resource().displayName()));
             }
             for (OutputSlot slot : recipe.outputs()) {
                 names.put(slot.resource().canonicalId(), slot.resource().displayName());
@@ -118,6 +119,9 @@ public final class RecipeDumpCodec {
         obj.addProperty("fe", spec.baseFePerTick().toExactString());
         obj.addProperty("accuracy", spec.accuracy().name());
         obj.addProperty("formula", spec.formulaId());
+        if (spec.isInstant()) {
+            obj.addProperty("instant", true);
+        }
         JsonArray inputs = new JsonArray();
         for (IngredientSlot slot : recipe.inputs()) {
             JsonObject in = new JsonObject();
@@ -134,6 +138,16 @@ public final class RecipeDumpCodec {
             }
             if (slot.affectedBySecondaryUpgrade()) {
                 in.addProperty("secondary", true);
+            }
+            if (!slot.remainders().isEmpty()) {
+                JsonObject left = new JsonObject();
+                slot.remainders().forEach((candidate, remainder) -> {
+                    JsonObject r = new JsonObject();
+                    r.addProperty("r", remainder.resource().canonicalId());
+                    r.addProperty("n", remainder.amountPerUnit().toExactString());
+                    left.add(candidate.canonicalId(), r);
+                });
+                in.add("left", left);
             }
             inputs.add(in);
         }
@@ -164,7 +178,8 @@ public final class RecipeDumpCodec {
                     BigRational.parse(in.get("n").getAsString()),
                     BigRational.parse(in.get("p").getAsString()),
                     in.has("catalyst") && in.get("catalyst").getAsBoolean(),
-                    in.has("secondary") && in.get("secondary").getAsBoolean()));
+                    in.has("secondary") && in.get("secondary").getAsBoolean(),
+                    remainders(in, names)));
         }
         List<OutputSlot> outputs = new ArrayList<>();
         for (JsonElement element : obj.getAsJsonArray("out")) {
@@ -174,15 +189,14 @@ public final class RecipeDumpCodec {
                     BigRational.parse(out.get("n").getAsString()),
                     BigRational.parse(out.get("p").getAsString())));
         }
-        ProcessSpec spec = new ProcessSpec(
-                BigRational.parse(obj.get("ticks").getAsString()),
-                BigRational.parse(obj.get("fe").getAsString()),
-                MachineTier.NORMAL,
-                List.of(MachineTier.NORMAL),
-                List.of(),
-                obj.get("formula").getAsString(),
-                UpgradeFormulas.passthrough(),
-                AccuracyLevel.valueOf(obj.get("accuracy").getAsString()));
+        // Tiers, upgrades and formulas are not kept (architecture 6.1): the spec read back is passthrough
+        // and says so; the dump line still names the formula the game used
+        ProcessSpec spec = obj.has("instant") && obj.get("instant").getAsBoolean()
+                ? ProcessSpec.instant()
+                : ProcessSpec.simple(
+                        BigRational.parse(obj.get("ticks").getAsString()),
+                        BigRational.parse(obj.get("fe").getAsString()),
+                        AccuracyLevel.valueOf(obj.get("accuracy").getAsString()));
         return new NormalizedRecipe(
                 obj.get("id").getAsString(),
                 obj.get("category").getAsString(),
@@ -193,6 +207,19 @@ public final class RecipeDumpCodec {
                 spec,
                 obj.get("source").getAsString(),
                 obj.get("priority").getAsInt());
+    }
+
+    private static Map<ResourceKey, IngredientSlot.Remainder> remainders(JsonObject in, Map<String, String> names) {
+        if (!in.has("left")) {
+            return Map.of();
+        }
+        Map<ResourceKey, IngredientSlot.Remainder> result = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonElement> e : in.getAsJsonObject("left").entrySet()) {
+            JsonObject r = e.getValue().getAsJsonObject();
+            result.put(key(e.getKey(), names), new IngredientSlot.Remainder(
+                    key(r.get("r").getAsString(), names), BigRational.parse(r.get("n").getAsString())));
+        }
+        return result;
     }
 
     private static ResourceKey key(String canonical, Map<String, String> names) {

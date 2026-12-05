@@ -2,9 +2,10 @@ package com.mekaflow.core.model;
 
 import com.mekaflow.core.math.BigRational;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 
 /**
  * Mod-agnostic canonical recipe representation produced by Stage A (JEI/EMI) and enriched by Stage B providers.
@@ -31,15 +32,6 @@ public record NormalizedRecipe(
         sourceAdapter = sourceAdapter == null ? "unknown" : sourceAdapter;
     }
 
-    public Optional<OutputSlot> findOutput(ResourceKey target) {
-        for (OutputSlot slot : outputs) {
-            if (slot.resource().equals(target)) {
-                return Optional.of(slot);
-            }
-        }
-        return Optional.empty();
-    }
-
     public BigRational expectedOutputOf(ResourceKey target) {
         BigRational sum = BigRational.ZERO;
         for (OutputSlot slot : outputs) {
@@ -60,23 +52,30 @@ public record NormalizedRecipe(
     }
 
     /**
-     * Normalized IO signature used to deduplicate identical recipes collected from both JEI and EMI.
+     * Order-independent key of the materials taken: every slot's {@link IngredientSlot#canonicalKey()}, sorted.
+     */
+    public String inputsKey() {
+        List<String> slots = new ArrayList<>(inputs.size());
+        for (IngredientSlot slot : inputs) {
+            slots.add(slot.canonicalKey());
+        }
+        Collections.sort(slots);
+        return String.join(";", slots);
+    }
+
+    /**
+     * Normalized IO signature used to deduplicate identical recipes collected from both JEI and EMI, and hashed
+     * into synthetic recipe ids. Slot order aside, it holds every input candidate, amount, chance, catalyst and
+     * remainder ({@link #inputsKey()}) and every output with its amount and chance.
      */
     public String ioSignature() {
-        StringBuilder sb = new StringBuilder();
-        sb.append(categoryId).append("|in:");
-        for (IngredientSlot slot : inputs) {
-            sb.append(slot.primaryCandidate().canonicalId())
-                    .append('*').append(slot.amount().toExactString())
-                    .append(slot.catalyst() ? ":C;" : ";");
-        }
-        sb.append("|out:");
+        List<String> outs = new ArrayList<>(outputs.size());
         for (OutputSlot slot : outputs) {
-            sb.append(slot.resource().canonicalId())
-                    .append('*').append(slot.amount().toExactString())
-                    .append('@').append(slot.chance().toExactString())
-                    .append(';');
+            outs.add(slot.resource().canonicalId()
+                    + '*' + slot.amount().toExactString()
+                    + '@' + slot.chance().toExactString());
         }
-        return sb.toString();
+        Collections.sort(outs);
+        return categoryId + "|in:" + inputsKey() + "|out:" + String.join(";", outs);
     }
 }

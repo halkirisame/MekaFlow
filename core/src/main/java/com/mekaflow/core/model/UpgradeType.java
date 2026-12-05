@@ -16,6 +16,12 @@ public record UpgradeType(
     public static final UpgradeType MEKANISM_GAS = new UpgradeType("mekanism:gas", "Gas/Chemical Upgrade", 8, 0);
     public static final UpgradeType AME_STACK = new UpgradeType("ame:stack", "Stack Upgrade", 8, 0);
     public static final UpgradeType AME_HYPER_SPEED = new UpgradeType("ame:hyper_speed", "Hyper Speed Upgrade", 8, 0);
+    public static final UpgradeType AME_STARDUST_SPEED =
+            new UpgradeType("ame:stardust_speed", "Stardust Speed Upgrade", 16, 0);
+    public static final UpgradeType EMPOWERED_SPEED =
+            new UpgradeType("mekanism_empowered:empowered_speed", "Empowered Speed Upgrade", 8, 0);
+    public static final UpgradeType EMPOWERED_ENERGY =
+            new UpgradeType("mekanism_empowered:empowered_energy", "Empowered Energy Upgrade", 8, 0);
     public static final UpgradeType AE2_ACCELERATION = new UpgradeType("ae2:acceleration", "Acceleration Card", 4, 0);
     public static final UpgradeType AE2_ACCELERATION_5 = new UpgradeType("ae2:acceleration_5", "Acceleration Card", 5, 0);
 

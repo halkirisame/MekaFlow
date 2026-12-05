@@ -69,9 +69,9 @@ repositories {
 
 dependencies {
     // Pure-Java :core engine via Gradle Composite Build (dev runtime + Jar-in-Jar)
-    implementation 'com.mekaflow:mekaflow-core:0.1.0'
-    additionalRuntimeClasspath 'com.mekaflow:mekaflow-core:0.1.0'
-    jarJar('com.mekaflow:mekaflow-core:0.1.0')
+    implementation 'com.mekaflow:mekaflow-core:0.1.1'
+    additionalRuntimeClasspath 'com.mekaflow:mekaflow-core:0.1.1'
+    jarJar('com.mekaflow:mekaflow-core:0.1.1')
 
     // Optional recipe viewers (compileOnly API; JEI present on dev client runtime)
     compileOnly "mezz.jei:jei-${minecraft_version}-common-api:${jei_version}"

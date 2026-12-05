@@ -235,10 +235,14 @@ public final class EmiSourceAdapter {
             return;
         }
         List<ResourceKey> candidates = new ArrayList<>();
+        Map<ResourceKey, IngredientSlot.Remainder> remainders = new LinkedHashMap<>();
         for (EmiStack stack : stacks) {
             Optional<IngredientKeyMapper.Conversion> conversion = convertEmiStack(stack);
             if (conversion.isPresent() && !candidates.contains(conversion.get().key())) {
                 candidates.add(conversion.get().key());
+                if (!catalyst) {
+                    remainderOf(stack).ifPresent(left -> remainders.put(conversion.get().key(), left));
+                }
             }
         }
         if (candidates.isEmpty()) {
@@ -248,7 +252,17 @@ public final class EmiSourceAdapter {
         BigRational chance = clampInputChance(ingredient.getChance());
         String tagId = TagIngredientAccess.tagId(ingredient);
         InputKey key = new InputKey(List.copyOf(candidates), tagId, catalyst, chance);
-        inputs.computeIfAbsent(key, ignored -> new InputAggregate()).add(amount);
+        inputs.computeIfAbsent(key, ignored -> new InputAggregate()).add(amount, remainders);
+    }
+
+    /** What one consumed unit of the stack leaves behind, from {@link EmiStack#getRemainder()}. */
+    private static Optional<IngredientSlot.Remainder> remainderOf(EmiStack stack) {
+        EmiStack left = stack.getRemainder();
+        if (left == null || left.isEmpty()) {
+            return Optional.empty();
+        }
+        return convertEmiStack(left).map(conversion -> new IngredientSlot.Remainder(
+                conversion.key(), conversion.amount().divide(positiveAmount(stack.getAmount()))));
     }
 
     private static void collectOutput(EmiStack stack, Map<OutputKey, OutputAggregate> outputs) {
@@ -348,9 +362,11 @@ public final class EmiSourceAdapter {
     private static final class InputAggregate {
 
         private BigRational amount = BigRational.ZERO;
+        private final Map<ResourceKey, IngredientSlot.Remainder> remainders = new LinkedHashMap<>();
 
-        private void add(BigRational value) {
+        private void add(BigRational value, Map<ResourceKey, IngredientSlot.Remainder> slotRemainders) {
             amount = amount.add(value);
+            slotRemainders.forEach(remainders::putIfAbsent);
         }
 
         private IngredientSlot toSlot(InputKey key) {
@@ -360,7 +376,8 @@ public final class EmiSourceAdapter {
                     amount,
                     key.chance(),
                     key.catalyst(),
-                    false
+                    false,
+                    remainders
             );
         }
     }

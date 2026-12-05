@@ -799,6 +799,12 @@ public final class FlowGraphSolver {
                 } else {
                     BigRational req = crafts.multiply(slot.effectiveAmountPerCraft(metrics.secondaryInputMultiplier()));
                     inputReqByKey.merge(inKey, req, BigRational::add);
+                    // What the consumed input leaves behind (an empty bucket) comes back like a byproduct
+                    OutputSlot left = slot.remainderOf(inKey, req);
+                    if (left != null) {
+                        res.producedByproducts.merge(left.resource(), left.amount(), BigRational::add);
+                        res.byproductProducerNode.putIfAbsent(left.resource(), nodeId);
+                    }
                 }
             }
 

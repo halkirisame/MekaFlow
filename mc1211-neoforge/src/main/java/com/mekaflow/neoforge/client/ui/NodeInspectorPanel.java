@@ -633,6 +633,10 @@ public final class NodeInspectorPanel {
 
     private int recipeRow(GuiGraphics graphics, RecipeRowText row, int x, int y, int width,
                           int mouseX, int mouseY, Runnable action) {
+        if (y + RECIPE_ROW_HEIGHT <= clipTop || y >= clipBottom) {
+            // Off screen: a resource can have hundreds of producers
+            return y + RECIPE_ROW_HEIGHT + 1;
+        }
         boolean selected = row.selected();
         boolean hovered = inside(mouseX, mouseY, x, y, width, RECIPE_ROW_HEIGHT);
         if (selected) {
@@ -785,25 +789,20 @@ public final class NodeInspectorPanel {
         rows.add(recipeRowText(autoLabel, autoDetail, null, autoSelected, null, width));
         RecipeGraphIndex liveIndex = MekaFlowNeoForge.liveIndex();
         List<NormalizedRecipe> producers = liveIndex.producersOf(key);
-        // Same order as producersOf; assessed against this node's path to the root, as the solver does.
+        // Every producer, in auto-selection order, assessed against this node's path to the root as the solver does.
         List<RecipeCandidate> candidates = producers.isEmpty() || graph == null
                 ? List.of()
-                : liveIndex.assessCandidates(key, graph.consumerChainResources(node.nodeId()),
+                : liveIndex.rankCandidates(key, graph.consumerChainResources(node.nodeId()),
                         session.recipeTierPolicy());
-        int shown = 0;
         for (int i = 0; i < producers.size(); i++) {
-            if (shown >= 32) {
-                break;
-            }
-            NormalizedRecipe recipe = producers.get(i);
+            RecipeCandidate candidate = i < candidates.size() ? candidates.get(i) : null;
+            NormalizedRecipe recipe = candidate != null ? candidate.recipe() : producers.get(i);
             boolean selected = pinnedId != null
                     ? pinnedId.equals(recipe.recipeId())
                     : activeId != null && activeId.equals(recipe.recipeId());
-            RecipeCandidate candidate = i < candidates.size() ? candidates.get(i) : null;
             rows.add(recipeRowText(recipe.machineDisplayName(),
                     MachineResourceResolver.recipeIoSummary(recipe, key), recipe.recipeId(), selected,
                     candidate, width));
-            shown++;
         }
         t.recipeRows = rows;
         t.noProducers = producers.isEmpty();

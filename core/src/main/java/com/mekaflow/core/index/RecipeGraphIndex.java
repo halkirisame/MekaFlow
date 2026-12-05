@@ -40,9 +40,13 @@ import java.util.Set;
  *
  * <p>With {@link RecipeTierPolicy#STANDARD}, loop detection ignores, for each resource, the producers whose machine
  * level is at least {@link #advancedMachineThreshold()} above the shallowest machine level among all its producers
- * (looping ones included), and never selects them automatically (a pin still can). An end-game machine that makes
- * a looped resource (the nucleosynthesizer's redstone block or diamond) then no longer feeds the loop from outside,
+ * (looping ones included, those that consume the resource itself not), and never selects them automatically (a pin
+ * still can). An end-game machine that makes a looped resource (the nucleosynthesizer's redstone block or diamond) then no longer feeds the loop from outside,
  * and the loop resolves to a raw material as it would without it.
+ *
+ * <p>A conversion, a producer that only goes round a cycle without making more than it takes (evaporating liquid
+ * sulfuric acid that only comes from condensing the gas back), is no producer: the steps and loop detection leave it
+ * out, no policy selects it automatically, and its machine does not count as the shallowest one.
  */
 public final class RecipeGraphIndex {
 
@@ -68,6 +72,13 @@ public final class RecipeGraphIndex {
             "appmek"
     );
 
+    /**
+     * Categories whose output is decided by something the viewer shows but the materials do not: the crafting
+     * pattern (dropped on import) and the stonecutter's pick. Never judged ambiguous
+     * (see {@link Builder#ambiguousProducers}).
+     */
+    private static final Set<String> SHOWN_CHOICE_CATEGORIES = Set.of("minecraft:crafting", "minecraft:stonecutting");
+
     private final Map<String, NormalizedRecipe> recipesById;
     private final Map<ResourceKey, List<NormalizedRecipe>> producersByOutput;
     private final Map<ResourceKey, List<NormalizedRecipe>> consumersByInput;
@@ -82,6 +93,10 @@ public final class RecipeGraphIndex {
     private final LoopView standardLoopView;
     /** Far deeper producers per resource (identity sets), left out of {@link #standardLoopView}. */
     private final Map<ResourceKey, Set<NormalizedRecipe>> farDeeperProducers;
+    /** Conversions per resource (identity sets; see {@link Builder#conversionProducers}). */
+    private final Map<ResourceKey, Set<NormalizedRecipe>> conversionProducers;
+    /** Producers with ambiguous materials per resource (identity sets; see {@link Builder#ambiguousProducers}). */
+    private final Map<ResourceKey, Set<NormalizedRecipe>> ambiguousProducers;
 
     /**
      * Producers, strict steps and closed loops (see {@link Builder#computeRankSteps}) as one loop policy sees them.
@@ -116,11 +131,15 @@ public final class RecipeGraphIndex {
             LoopView fullLoopView,
             LoopView standardLoopView,
             Map<ResourceKey, Set<NormalizedRecipe>> farDeeperProducers,
+            Map<ResourceKey, Set<NormalizedRecipe>> conversionProducers,
+            Map<ResourceKey, Set<NormalizedRecipe>> ambiguousProducers,
             int advancedMachineThreshold
     ) {
+        this.ambiguousProducers = ambiguousProducers;
         this.fullLoopView = fullLoopView;
         this.standardLoopView = standardLoopView;
         this.farDeeperProducers = farDeeperProducers;
+        this.conversionProducers = conversionProducers;
         this.recipesById = Map.copyOf(recipesById);
         this.producersByOutput = producersByOutput;
         this.consumersByInput = consumersByInput;
@@ -172,11 +191,15 @@ public final class RecipeGraphIndex {
         if (slot.candidates().size() == 1) {
             return slot.primaryCandidate();
         }
+        // Namespace first: a modded block found only in world generation is raw, so it would beat vanilla planks
+        // made from logs. The viewer's first candidate then breaks ties among equally deep vanilla ones.
+        ResourceKey primary = slot.primaryCandidate();
         return slot.candidates().stream()
-                .min(Comparator.comparingInt(this::rankStepsOf)
-                        .thenComparingInt(this::namespaceRank)
+                .min(Comparator.comparingInt(this::namespaceRank)
+                        .thenComparingInt(this::rankStepsOf)
+                        .thenComparing(candidate -> !candidate.equals(primary))
                         .thenComparing(ResourceKey::canonicalId))
-                .orElse(slot.primaryCandidate());
+                .orElse(primary);
     }
 
     /** Machine-level gap from the shallowest alternative at which a recipe counts as advanced. */
@@ -229,7 +252,7 @@ public final class RecipeGraphIndex {
      * only converts back and forth, nothing is chosen and the outcome is {@link RecipeSelection.Outcome#CONVERSION_LOOP}.
      * Within each group, the tier policy ranks first and {@link #scoreRecipe} breaks ties.
      * With {@link RecipeTierPolicy#STANDARD}, far deeper producers (see the class comment) are never chosen
-     * automatically, only when pinned.
+     * automatically, only when pinned. Under every policy, neither are conversions (see the class comment).
      */
     public RecipeSelection selectRecipe(
             ResourceKey target,
@@ -373,16 +396,17 @@ public final class RecipeGraphIndex {
                     : probe.classify(recipe);
             steps[i] = recipeStepsOf(recipe);
             levels[i] = machineLevelOf(recipe);
-            anyAcyclic |= loops[i] == RecipeCandidate.LoopStatus.NONE;
+            anyAcyclic |= loops[i] == RecipeCandidate.LoopStatus.NONE && !isConversionProducer(target, recipe);
         }
 
-        // Tiers compare against the non-looping producers (or every non-trivial producer when all loop)
+        // Tiers compare against the non-looping producers (or every non-trivial producer when all loop), never
+        // against a conversion: it is not a candidate, so its shallow machine must not push others out
         boolean[] inBase = new boolean[size];
         int baseLevel = UNREACHABLE;
         for (int i = 0; i < size; i++) {
-            inBase[i] = anyAcyclic
+            inBase[i] = !isConversionProducer(target, producers.get(i)) && (anyAcyclic
                     ? loops[i] == RecipeCandidate.LoopStatus.NONE
-                    : !isTrivialSelfLoop(producers.get(i), target);
+                    : !isTrivialSelfLoop(producers.get(i), target));
             if (inBase[i]) {
                 baseLevel = Math.min(baseLevel, levels[i]);
             }
@@ -418,30 +442,146 @@ public final class RecipeGraphIndex {
         return level != UNREACHABLE && baseLevel != UNREACHABLE && level - baseLevel >= advancedMachineThreshold;
     }
 
-    private RecipeCandidate bestOf(List<RecipeCandidate> assessed, RecipeCandidate.LoopStatus status,
-                                   ResourceKey target, RecipeTierPolicy policy) {
-        RecipeCandidate best = null;
-        int bestRank = 0;
-        int bestScore = 0;
-        int bestSteps = UNREACHABLE;
-        for (RecipeCandidate candidate : assessed) {
-            if (candidate.loop() != status
-                    || (policy == RecipeTierPolicy.STANDARD && isFarDeeper(target, candidate.recipe()))) {
-                continue;
-            }
-            int rank = tierRank(candidate.tier(), policy);
-            int score = scoreRecipe(candidate.recipe(), target);
-            // Equal scores: prefer the inputs closest to raw materials before falling back to recipe-ID order
-            int steps = stepsWithCatalystsOf(candidate.recipe());
-            if (best == null || rank < bestRank
-                    || (rank == bestRank && (score > bestScore || (score == bestScore && steps < bestSteps)))) {
-                best = candidate;
-                bestRank = rank;
-                bestScore = score;
-                bestSteps = steps;
+    /**
+     * {@link #assessCandidates(ResourceKey, Set, RecipeTierPolicy)} in automatic-selection order. First the producers
+     * that automatic selection may use, by loop status ({@code NONE}, {@code FEEDBACK}, {@code CONVERSION}), each
+     * group in the order {@link #selectRecipe} prefers them; then, ranked the same way, the producers only used when
+     * pinned: conversions, and with {@link RecipeTierPolicy#STANDARD} the far deeper producers.
+     */
+    public List<RecipeCandidate> rankCandidates(ResourceKey target, Set<ResourceKey> ancestors,
+                                                RecipeTierPolicy policy) {
+        RecipeTierPolicy effectivePolicy = policy == null ? RecipeTierPolicy.STANDARD : policy;
+        List<RecipeCandidate> assessed = assessCandidates(target, ancestors, effectivePolicy);
+        List<RecipeCandidate> ranked = new ArrayList<>(assessed.size());
+        for (boolean excluded : new boolean[] {false, true}) {
+            for (RecipeCandidate.LoopStatus status : RecipeCandidate.LoopStatus.values()) {
+                List<RecipeCandidate> group = new ArrayList<>();
+                for (RecipeCandidate candidate : assessed) {
+                    if (candidate.loop() == status && excludedFromAuto(target, candidate, effectivePolicy) == excluded) {
+                        group.add(candidate);
+                    }
+                }
+                ranked.addAll(rankWithin(group, target, effectivePolicy));
             }
         }
-        return best;
+        return List.copyOf(ranked);
+    }
+
+    private boolean excludedFromAuto(ResourceKey target, RecipeCandidate candidate, RecipeTierPolicy policy) {
+        return isConversionProducer(target, candidate.recipe())
+                || (policy == RecipeTierPolicy.STANDARD && isFarDeeper(target, candidate.recipe()));
+    }
+
+    /** True when {@code recipe} is a conversion for {@code resource} (see {@link Builder#conversionProducers}). */
+    private boolean isConversionProducer(ResourceKey resource, NormalizedRecipe recipe) {
+        Set<NormalizedRecipe> conversions = conversionProducers.get(resource);
+        return conversions != null && conversions.contains(recipe);
+    }
+
+    private RecipeCandidate bestOf(List<RecipeCandidate> assessed, RecipeCandidate.LoopStatus status,
+                                   ResourceKey target, RecipeTierPolicy policy) {
+        List<RecipeCandidate> group = new ArrayList<>();
+        for (RecipeCandidate candidate : assessed) {
+            if (candidate.loop() == status && !excludedFromAuto(target, candidate, policy)) {
+                group.add(candidate);
+            }
+        }
+        return group.isEmpty() ? null : rankWithin(group, target, policy).get(0);
+    }
+
+    /**
+     * {@code group} from most to least preferred: rank (last resorts last, then the tier policy), then the higher
+     * {@link #scoreRecipe}, then the recipe ID's namespace priority, then the inputs closest to raw materials,
+     * then the given order.
+     */
+    private List<RecipeCandidate> rankWithin(List<RecipeCandidate> group, ResourceKey target,
+                                             RecipeTierPolicy policy) {
+        int size = group.size();
+        int[] rank = new int[size];
+        int[] score = new int[size];
+        int[] origin = new int[size];
+        int[] steps = new int[size];
+        List<Integer> order = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            RecipeCandidate candidate = group.get(i);
+            // Recycling (smelting gear back into nuggets), byproducts (one of a loot roll's many outcomes) and
+            // ambiguous materials (melting a scroll of any rarity) are a last resort, ahead of the tiers. Unwrapping
+            // (draining a tank that comes back) makes something from nothing, so it comes after them
+            int lastResort = 0;
+            if (size > 1) {
+                NormalizedRecipe recipe = candidate.recipe();
+                if (isUnwrapping(recipe, target)) {
+                    lastResort = 11;
+                } else if (isByproduct(recipe, target)
+                        || ambiguousProducers.getOrDefault(target, Set.of()).contains(recipe)
+                        || isRecycling(recipe, target, policy)) {
+                    lastResort = 10;
+                }
+            }
+            rank[i] = lastResort + tierRank(candidate.tier(), policy);
+            score[i] = scoreRecipe(candidate.recipe(), target);
+            // Equal scores: vanilla and the core mods' own recipes first. A modded recipe from a raw drop is
+            // otherwise a step closer to raw materials than the vanilla one (sticks from a root item vs from planks)
+            origin[i] = recipeNamespaceRank(candidate.recipe().recipeId());
+            // Then the inputs closest to raw materials before falling back to recipe-ID order
+            steps[i] = stepsWithCatalystsOf(candidate.recipe());
+            order.add(i);
+        }
+        order.sort(Comparator.<Integer>comparingInt(i -> rank[i])
+                .thenComparing(i -> score[i], Comparator.reverseOrder())
+                .thenComparingInt(i -> origin[i])
+                .thenComparingInt(i -> steps[i]));
+        List<RecipeCandidate> ranked = new ArrayList<>(size);
+        for (int i : order) {
+            ranked.add(group.get(i));
+        }
+        return ranked;
+    }
+
+    /**
+     * {@code target} is not the recipe's first output, among three or more output resources. Viewers list every
+     * outcome of a loot roll (a brushing, an Alakarkinos conversion) as a sure output, so these read as cheap.
+     */
+    private static boolean isByproduct(NormalizedRecipe recipe, ResourceKey target) {
+        List<OutputSlot> outputs = recipe.outputs();
+        if (outputs.isEmpty() || outputs.get(0).resource().equals(target)) {
+            return false;
+        }
+        Set<ResourceKey> distinct = new HashSet<>();
+        for (OutputSlot out : outputs) {
+            distinct.add(out.resource());
+        }
+        return distinct.size() >= 3;
+    }
+
+    /**
+     * Every consumed input comes back as an output, at least as much as it takes (expected amounts, chance
+     * included; for a tag, any candidate), and {@code target} is something else. Viewers drop an item's contents,
+     * so draining a filled creative tank reads as "tank in, the same tank and its fluid out": fluid from nothing.
+     */
+    private static boolean isUnwrapping(NormalizedRecipe recipe, ResourceKey target) {
+        if (!recipe.expectedOutputOf(target).isPositive() || consumesTarget(recipe, target)) {
+            return false;
+        }
+        boolean consumesAny = false;
+        for (IngredientSlot slot : recipe.inputs()) {
+            BigRational used = slot.effectiveAmountPerCraft(null);
+            if (slot.catalyst()) {
+                continue;
+            }
+            consumesAny = true;
+            boolean returned = false;
+            for (ResourceKey candidate : slot.candidates()) {
+                if (recipe.expectedOutputOf(candidate).compareTo(used) >= 0) {
+                    returned = true;
+                    break;
+                }
+            }
+            if (!returned) {
+                return false;
+            }
+        }
+        return consumesAny;
     }
 
     /** Like {@link #recipeStepsOf} but counting catalysts too (an inscriber press must be made once). */
@@ -544,6 +684,103 @@ public final class RecipeGraphIndex {
             }
         }
         return false;
+    }
+
+    /**
+     * Recycling: some candidate X of a consumed slot is made from a material Y that pairs with {@code target}
+     * (each is made from the other alone, as an ingot and its nuggets), and the way through X gives less
+     * {@code target} per Y than the direct recipe (an iron pickaxe takes 3 ingots and smelts to 1 nugget; an ingot
+     * splits into 9). One recycled candidate marks the recipe, so smelting chainmail (never crafted) counts too,
+     * through the iron pickaxe in the same slot. Without the pair, a lossy detour is just another route (stairs
+     * crafted from bricks, wool from string). Direct recipes the policy does not use are not compared.
+     */
+    private boolean isRecycling(NormalizedRecipe recipe, ResourceKey target, RecipeTierPolicy policy) {
+        BigRational made = recipe.expectedOutputOf(target);
+        if (!made.isPositive()) {
+            return false;
+        }
+        for (IngredientSlot slot : recipe.inputs()) {
+            BigRational used = slot.effectiveAmountPerCraft(null);
+            if (slot.catalyst()) {
+                continue;
+            }
+            BigRational targetPerX = made.divide(used);
+            for (ResourceKey x : slot.candidates()) {
+                if (!x.equals(target) && recyclesThrough(x, targetPerX, recipe, target, policy)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean recyclesThrough(ResourceKey x, BigRational targetPerX, NormalizedRecipe recycling,
+                                    ResourceKey target, RecipeTierPolicy policy) {
+        for (NormalizedRecipe producer : producersOf(x)) {
+            BigRational madeX = producer.expectedOutputOf(x);
+            if (!madeX.isPositive() || consumesTarget(producer, x)) {
+                continue;
+            }
+            for (IngredientSlot slot : producer.inputs()) {
+                BigRational used = slot.effectiveAmountPerCraft(null);
+                if (slot.catalyst()) {
+                    continue;
+                }
+                BigRational through = targetPerX.multiply(madeX.divide(used));
+                for (ResourceKey y : slot.candidates()) {
+                    if (y.equals(target) || y.equals(x) || !madeFromAlone(y, target) || !madeFromAlone(target, y)) {
+                        continue;
+                    }
+                    BigRational direct = directYield(target, y, recycling, policy);
+                    if (direct != null && through.compareTo(direct) < 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Some recipe makes {@code product} from {@code material} as its only consumed input. */
+    private boolean madeFromAlone(ResourceKey product, ResourceKey material) {
+        for (NormalizedRecipe recipe : producersOf(product)) {
+            IngredientSlot only = null;
+            int consumed = 0;
+            for (IngredientSlot slot : recipe.inputs()) {
+                if (!slot.catalyst()) {
+                    only = slot;
+                    consumed++;
+                }
+            }
+            if (consumed == 1 && only.candidates().contains(material)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Most {@code target} per unit of {@code material} among recipes that consume it directly; null when none. */
+    private BigRational directYield(ResourceKey target, ResourceKey material, NormalizedRecipe except,
+                                    RecipeTierPolicy policy) {
+        BigRational best = null;
+        for (NormalizedRecipe producer : producersOf(target)) {
+            if (producer == except || consumesTarget(producer, target)
+                    || (policy == RecipeTierPolicy.STANDARD && isFarDeeper(target, producer))) {
+                continue;
+            }
+            BigRational made = producer.expectedOutputOf(target);
+            for (IngredientSlot slot : producer.inputs()) {
+                BigRational used = slot.effectiveAmountPerCraft(null);
+                if (slot.catalyst() || !slot.candidates().contains(material)) {
+                    continue;
+                }
+                BigRational yield = made.divide(used);
+                if (best == null || yield.compareTo(best) > 0) {
+                    best = yield;
+                }
+            }
+        }
+        return best;
     }
 
     /** An all-item recipe that yields more of {@code target} than the items it consumes. */
@@ -979,6 +1216,12 @@ public final class RecipeGraphIndex {
         return idx >= 0 ? idx : preferredNamespaces.size() + 1;
     }
 
+    private int recipeNamespaceRank(String recipeId) {
+        int colon = recipeId.indexOf(':');
+        int idx = colon < 0 ? -1 : preferredNamespaces.indexOf(recipeId.substring(0, colon));
+        return idx >= 0 ? idx : preferredNamespaces.size() + 1;
+    }
+
     public static final class Builder {
         private final Map<String, NormalizedRecipe> byId = new LinkedHashMap<>();
         private final Map<String, String> ioSignatureToId = new HashMap<>();
@@ -1116,28 +1359,38 @@ public final class RecipeGraphIndex {
                 immutableConsumers.put(e.getKey(), Collections.unmodifiableList(list));
             }
 
+            // Conversions (cycles that make no more than they take) are no producers for the steps or loop detection.
+            // They are judged on the graph the standard policy uses, so first the far deeper producers as before
             Map<ResourceKey, Integer> strictSteps =
-                    computeMinimumSteps(byId.values(), resources.values(), Map.of(), producers, Set.of());
+                    computeMinimumSteps(byId.values(), resources.values(), Map.of(), immutableProducers, Set.of());
             Map<ResourceKey, Integer> closedLoopOf = new HashMap<>();
             Map<ResourceKey, Integer> rankSteps = computeRankSteps(
                     byId.values(), resources.values(), immutableProducers, Map.of(), strictSteps, closedLoopOf);
-            LoopView fullView = new LoopView(Collections.unmodifiableMap(immutableProducers),
+            Map<ResourceKey, Set<NormalizedRecipe>> conversions = conversionProducers(byId.values(), resources.values(),
+                    immutableProducers, farDeeperProducers(immutableProducers, rankSteps, Map.of(),
+                            advancedMachineThreshold));
+            Map<ResourceKey, List<NormalizedRecipe>> producing = immutableProducers;
+            if (!conversions.isEmpty()) {
+                producing = without(immutableProducers, conversions);
+                strictSteps = computeMinimumSteps(byId.values(), resources.values(), conversions, producing, Set.of());
+                closedLoopOf = new HashMap<>();
+                rankSteps = computeRankSteps(
+                        byId.values(), resources.values(), producing, conversions, strictSteps, closedLoopOf);
+            }
+            LoopView fullView = new LoopView(Collections.unmodifiableMap(producing),
                     Collections.unmodifiableMap(strictSteps), Collections.unmodifiableMap(closedLoopOf));
 
             Map<ResourceKey, Set<NormalizedRecipe>> farDeeper =
-                    farDeeperProducers(immutableProducers, rankSteps, advancedMachineThreshold);
+                    farDeeperProducers(immutableProducers, rankSteps, conversions, advancedMachineThreshold);
             LoopView standardView = fullView;
             if (!farDeeper.isEmpty()) {
-                Map<ResourceKey, List<NormalizedRecipe>> standardProducers = new HashMap<>(immutableProducers);
-                for (Map.Entry<ResourceKey, Set<NormalizedRecipe>> e : farDeeper.entrySet()) {
-                    List<NormalizedRecipe> kept = new ArrayList<>(immutableProducers.get(e.getKey()));
-                    kept.removeIf(e.getValue()::contains);
-                    standardProducers.put(e.getKey(), Collections.unmodifiableList(kept));
-                }
+                Map<ResourceKey, Set<NormalizedRecipe>> standardExcluded = union(conversions, farDeeper);
+                Map<ResourceKey, List<NormalizedRecipe>> standardProducers =
+                        without(immutableProducers, standardExcluded);
                 Map<ResourceKey, Integer> standardStrict = computeMinimumSteps(
-                        byId.values(), resources.values(), farDeeper, standardProducers, Set.of());
+                        byId.values(), resources.values(), standardExcluded, standardProducers, Set.of());
                 Map<ResourceKey, Integer> standardClosed = new HashMap<>();
-                computeRankSteps(byId.values(), resources.values(), standardProducers, farDeeper,
+                computeRankSteps(byId.values(), resources.values(), standardProducers, standardExcluded,
                         standardStrict, standardClosed);
                 standardView = new LoopView(Collections.unmodifiableMap(standardProducers),
                         Collections.unmodifiableMap(standardStrict), Collections.unmodifiableMap(standardClosed));
@@ -1153,18 +1406,75 @@ public final class RecipeGraphIndex {
                     fullView,
                     standardView,
                     Collections.unmodifiableMap(farDeeper),
+                    Collections.unmodifiableMap(conversions),
+                    Collections.unmodifiableMap(ambiguousProducers(byId.values())),
                     advancedMachineThreshold
             );
         }
 
         /**
+         * For each resource, the producers (identity set) whose materials are ambiguous: another recipe of the same
+         * category and machine takes the very same materials (resources, amounts, chances, catalysts; slot order
+         * aside) and does not make the resource. Viewers drop what the materials do not show (a scroll's rarity, a
+         * tank's contents), so the same scroll melts into ink of every rarity. Crafting and stonecutting are left out:
+         * there the pattern or the player's pick, both shown, decides. Resources with none are absent.
+         */
+        private static Map<ResourceKey, Set<NormalizedRecipe>> ambiguousProducers(
+                Collection<NormalizedRecipe> recipes) {
+            Map<String, List<NormalizedRecipe>> byMaterials = new HashMap<>();
+            for (NormalizedRecipe recipe : recipes) {
+                if (SHOWN_CHOICE_CATEGORIES.contains(recipe.categoryId())) {
+                    continue;
+                }
+                byMaterials.computeIfAbsent(materialsKey(recipe), k -> new ArrayList<>()).add(recipe);
+            }
+            Map<ResourceKey, Set<NormalizedRecipe>> result = new HashMap<>();
+            for (List<NormalizedRecipe> same : byMaterials.values()) {
+                if (same.size() < 2) {
+                    continue;
+                }
+                Map<ResourceKey, List<NormalizedRecipe>> makers = new HashMap<>();
+                for (NormalizedRecipe recipe : same) {
+                    Set<ResourceKey> made = new HashSet<>();
+                    for (OutputSlot out : recipe.outputs()) {
+                        if (made.add(out.resource())) {
+                            makers.computeIfAbsent(out.resource(), k -> new ArrayList<>()).add(recipe);
+                        }
+                    }
+                }
+                for (Map.Entry<ResourceKey, List<NormalizedRecipe>> e : makers.entrySet()) {
+                    if (e.getValue().size() < same.size()) {
+                        Set<NormalizedRecipe> set = result.computeIfAbsent(e.getKey(),
+                                k -> Collections.newSetFromMap(new IdentityHashMap<>()));
+                        set.addAll(e.getValue());
+                    }
+                }
+            }
+            return result;
+        }
+
+        /**
+         * The category, the machine and the materials a recipe takes, slot order aside. The materials part is
+         * {@link NormalizedRecipe#inputsKey()}, the same rule {@link NormalizedRecipe#ioSignature()} deduplicates by.
+         */
+        private static String materialsKey(NormalizedRecipe recipe) {
+            ResourceKey machine = recipe.machineIconKey();
+            return recipe.categoryId() + '|' + (machine == null ? "" : machine.canonicalId()) + '|'
+                    + recipe.inputsKey();
+        }
+
+        /**
          * For each resource, the producers (identity set) whose machine level is at least {@code threshold} above
-         * the shallowest machine level among all its producers; resources with none are absent. Machine levels are
-         * rank steps of the machine, as {@link RecipeGraphIndex#machineLevel}. Never holds a resource's every producer.
+         * the shallowest machine level among its producers that do not consume the resource itself; resources with
+         * none are absent. Producers that consume it (anvil repairs) only modify it, so a shallow anvil must not push
+         * the one real recipe out. Conversions count, unless that would leave only conversions (the chemical oxidizer
+         * turning antimatter pellets back into antimatter must not push the SPS out). Machine levels are rank steps of
+         * the machine, as {@link RecipeGraphIndex#machineLevel}. Never holds every producer that is neither of those.
          */
         private static Map<ResourceKey, Set<NormalizedRecipe>> farDeeperProducers(
                 Map<ResourceKey, List<NormalizedRecipe>> producers,
                 Map<ResourceKey, Integer> rankSteps,
+                Map<ResourceKey, Set<NormalizedRecipe>> conversions,
                 int threshold
         ) {
             Map<ResourceKey, Set<NormalizedRecipe>> result = new HashMap<>();
@@ -1173,34 +1483,356 @@ public final class RecipeGraphIndex {
                 if (list.size() < 2) {
                     continue;
                 }
-                int[] levels = new int[list.size()];
-                int shallowest = UNREACHABLE;
-                for (int i = 0; i < levels.length; i++) {
-                    ResourceKey machine = list.get(i).machineIconKey();
-                    levels[i] = machine == null || !producers.containsKey(machine)
-                            ? UNREACHABLE
-                            : rankSteps.getOrDefault(machine, UNREACHABLE);
-                    shallowest = Math.min(shallowest, levels[i]);
-                }
-                if (shallowest == UNREACHABLE) {
-                    continue;
-                }
-                Set<NormalizedRecipe> deeper = null;
-                for (int i = 0; i < levels.length; i++) {
-                    if (levels[i] != UNREACHABLE && levels[i] - shallowest >= threshold) {
-                        if (deeper == null) {
-                            deeper = Collections.newSetFromMap(new IdentityHashMap<>());
-                        }
-                        deeper.add(list.get(i));
+                ResourceKey resource = e.getKey();
+                Set<NormalizedRecipe> deeper = deeperAmong(list, resource, producers, rankSteps, Set.of(), threshold);
+                Set<NormalizedRecipe> converting = conversions.getOrDefault(resource, Set.of());
+                if (deeper != null && !converting.isEmpty()) {
+                    Set<NormalizedRecipe> far = deeper;
+                    boolean onlyConversionsLeft = list.stream()
+                            .allMatch(p -> far.contains(p) || converting.contains(p) || consumesTarget(p, resource));
+                    if (onlyConversionsLeft) {
+                        deeper = deeperAmong(list, resource, producers, rankSteps, converting, threshold);
                     }
                 }
                 if (deeper != null) {
-                    result.put(e.getKey(), deeper);
+                    result.put(resource, deeper);
                 }
             }
             return result;
         }
 
+        /** The far deeper producers in {@code list}, with the machine levels of {@code skipped} left out; null if none. */
+        private static Set<NormalizedRecipe> deeperAmong(
+                List<NormalizedRecipe> list,
+                ResourceKey resource,
+                Map<ResourceKey, List<NormalizedRecipe>> producers,
+                Map<ResourceKey, Integer> rankSteps,
+                Set<NormalizedRecipe> skipped,
+                int threshold
+        ) {
+            int[] levels = new int[list.size()];
+            int shallowest = UNREACHABLE;
+            for (int i = 0; i < levels.length; i++) {
+                ResourceKey machine = list.get(i).machineIconKey();
+                levels[i] = machine == null || !producers.containsKey(machine)
+                        || consumesTarget(list.get(i), resource) || skipped.contains(list.get(i))
+                        ? UNREACHABLE
+                        : rankSteps.getOrDefault(machine, UNREACHABLE);
+                shallowest = Math.min(shallowest, levels[i]);
+            }
+            if (shallowest == UNREACHABLE) {
+                return null;
+            }
+            Set<NormalizedRecipe> deeper = null;
+            for (int i = 0; i < levels.length; i++) {
+                if (levels[i] != UNREACHABLE && levels[i] - shallowest >= threshold) {
+                    if (deeper == null) {
+                        deeper = Collections.newSetFromMap(new IdentityHashMap<>());
+                    }
+                    deeper.add(list.get(i));
+                }
+            }
+            return deeper;
+        }
+
+        /**
+         * Conversions per resource Y (identity sets): producers that only go round a cycle through Y without making
+         * more of it, in the graph the standard policy uses (without {@code farDeeper}: the nucleosynthesizer's
+         * redstone block does not make crafting the block from redstone a conversion). A producer is one when some consumed slot cannot really be made without Y (no candidate can),
+         * and it makes no more Y than those slots take back through the cycle: evaporating liquid sulfuric acid that
+         * only comes from condensing the gas (1 for 1), draining a bucket filled from the same liquid (1000 for 1000).
+         * Really made means from raw materials without Y, in the graph without unwrapping (see
+         * {@link RecipeGraphIndex#isUnwrapping}), where as for the rank steps a loop nothing outside feeds counts as raw
+         * (heavy water and its bucket, pumped in game). A cycle that makes more Y than it takes (an ore loop that gains
+         * material) still produces Y, as does one whose yield the bounded search cannot settle. A resource is absent
+         * unless it keeps a producer that is no conversion and does not consume it.
+         */
+        private static Map<ResourceKey, Set<NormalizedRecipe>> conversionProducers(
+                Collection<NormalizedRecipe> recipeSet,
+                Collection<ResourceKey> allResources,
+                Map<ResourceKey, List<NormalizedRecipe>> producers,
+                Map<ResourceKey, Set<NormalizedRecipe>> farDeeper
+        ) {
+            Map<ResourceKey, Set<NormalizedRecipe>> unwrapping = new HashMap<>();
+            for (NormalizedRecipe recipe : recipeSet) {
+                for (OutputSlot out : recipe.outputs()) {
+                    if (isUnwrapping(recipe, out.resource())) {
+                        unwrapping.computeIfAbsent(out.resource(),
+                                k -> Collections.newSetFromMap(new IdentityHashMap<>())).add(recipe);
+                    }
+                }
+            }
+            unwrapping = union(unwrapping, farDeeper);
+            Map<ResourceKey, List<NormalizedRecipe>> genuineProducers = new HashMap<>();
+            for (Map.Entry<ResourceKey, List<NormalizedRecipe>> e : producers.entrySet()) {
+                Set<NormalizedRecipe> skip = unwrapping.getOrDefault(e.getKey(), Set.of());
+                List<NormalizedRecipe> kept = new ArrayList<>(e.getValue());
+                kept.removeIf(skip::contains);
+                if (!kept.isEmpty()) {
+                    genuineProducers.put(e.getKey(), kept);
+                }
+            }
+            Map<ResourceKey, Integer> genuineSteps = computeRankSteps(recipeSet, allResources, genuineProducers,
+                    unwrapping, computeMinimumSteps(recipeSet, allResources, unwrapping, genuineProducers, Set.of()),
+                    new HashMap<>());
+            Map<ResourceKey, Set<NormalizedRecipe>> result = new HashMap<>();
+            for (Map.Entry<ResourceKey, List<NormalizedRecipe>> e : producers.entrySet()) {
+                if (e.getValue().size() < 2) {
+                    continue;
+                }
+                ResourceKey target = e.getKey();
+                CycleProbe probe = null;
+                for (NormalizedRecipe recipe : e.getValue()) {
+                    if (consumesTarget(recipe, target)) {
+                        continue;
+                    }
+                    if (probe == null) {
+                        probe = new CycleProbe(target, genuineSteps, genuineProducers);
+                    }
+                    if (probe.isConversion(recipe)) {
+                        result.computeIfAbsent(target, k -> Collections.newSetFromMap(new IdentityHashMap<>()))
+                                .add(recipe);
+                    }
+                }
+            }
+            result.entrySet().removeIf(e -> producers.get(e.getKey()).stream()
+                    .allMatch(p -> e.getValue().contains(p) || consumesTarget(p, e.getKey())));
+            return result;
+        }
+
+        /** {@code producers} without, for each resource, the recipes {@code excluded} for it. */
+        private static Map<ResourceKey, List<NormalizedRecipe>> without(
+                Map<ResourceKey, List<NormalizedRecipe>> producers,
+                Map<ResourceKey, Set<NormalizedRecipe>> excluded
+        ) {
+            Map<ResourceKey, List<NormalizedRecipe>> result = new HashMap<>(producers);
+            for (Map.Entry<ResourceKey, Set<NormalizedRecipe>> e : excluded.entrySet()) {
+                List<NormalizedRecipe> kept = new ArrayList<>(producers.get(e.getKey()));
+                kept.removeIf(e.getValue()::contains);
+                result.put(e.getKey(), Collections.unmodifiableList(kept));
+            }
+            return result;
+        }
+
+        /** Union of two maps of identity sets. */
+        private static Map<ResourceKey, Set<NormalizedRecipe>> union(
+                Map<ResourceKey, Set<NormalizedRecipe>> a,
+                Map<ResourceKey, Set<NormalizedRecipe>> b
+        ) {
+            Map<ResourceKey, Set<NormalizedRecipe>> result = new HashMap<>();
+            for (Map<ResourceKey, Set<NormalizedRecipe>> map : List.of(a, b)) {
+                for (Map.Entry<ResourceKey, Set<NormalizedRecipe>> e : map.entrySet()) {
+                    result.computeIfAbsent(e.getKey(), k -> Collections.newSetFromMap(new IdentityHashMap<>()))
+                            .addAll(e.getValue());
+                }
+            }
+            return result;
+        }
+
+        /**
+         * Cycles through one resource Y, in the graph and with the rank steps of {@link #conversionProducers}.
+         * Searches are bounded like {@link LoopProbe}'s; an undecided search counts as made without Y, and an
+         * undecided yield as unbounded (the producer stays one).
+         */
+        private static final class CycleProbe {
+            private final ResourceKey avoided;
+            private final Map<ResourceKey, Integer> genuineSteps;
+            private final Map<ResourceKey, List<NormalizedRecipe>> producers;
+            /** Steps of {@code avoided}: anything made in as few never needs it on its shortest route. */
+            private final int floor;
+            /** {@link #madeWithout} results that the search settled. */
+            private final Map<ResourceKey, Boolean> made = new HashMap<>();
+            private final Set<ResourceKey> proven = new HashSet<>();
+            /** Units of a resource per unit of {@code avoided}; null values mean unbounded or undecided. */
+            private final Map<ResourceKey, BigRational> yields = new HashMap<>();
+            private int visits;
+            private int yieldVisits;
+
+            CycleProbe(ResourceKey avoided, Map<ResourceKey, Integer> genuineSteps,
+                       Map<ResourceKey, List<NormalizedRecipe>> producers) {
+                this.avoided = avoided;
+                this.genuineSteps = genuineSteps;
+                this.producers = producers;
+                this.floor = genuineSteps.getOrDefault(avoided, UNREACHABLE);
+            }
+
+            /** True when {@code recipe} only turns back into {@code avoided} what its cycle took from it, or less. */
+            boolean isConversion(NormalizedRecipe recipe) {
+                BigRational out = recipe.expectedOutputOf(avoided);
+                if (!out.isPositive()) {
+                    return false;
+                }
+                yieldVisits = 0;
+                BigRational takenBack = BigRational.ZERO;
+                boolean cycles = false;
+                for (IngredientSlot slot : recipe.inputs()) {
+                    BigRational used = slot.effectiveAmountPerCraft(null);
+                    if (slot.catalyst() || anyMadeWithout(slot)) {
+                        continue;
+                    }
+                    cycles = true;
+                    BigRational best = bestYield(slot, new HashSet<>(), 0);
+                    if (best == null || !best.isPositive()) {
+                        // Unbounded, undecided, or not made from Y either (no cycle through Y)
+                        return false;
+                    }
+                    takenBack = takenBack.add(used.divide(best));
+                }
+                return cycles && out.compareTo(takenBack) <= 0;
+            }
+
+            private boolean anyMadeWithout(IngredientSlot slot) {
+                for (ResourceKey candidate : slot.candidates()) {
+                    if (madeWithout(candidate)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            /** Most units of a candidate of {@code slot} per unit of {@code avoided}; null when unbounded or undecided. */
+            private BigRational bestYield(IngredientSlot slot, Set<ResourceKey> path, int depth) {
+                BigRational best = BigRational.ZERO;
+                for (ResourceKey candidate : slot.candidates()) {
+                    BigRational yield = yieldOf(candidate, path, depth);
+                    if (yield == null) {
+                        return null;
+                    }
+                    if (yield.compareTo(best) > 0) {
+                        best = yield;
+                    }
+                }
+                return best;
+            }
+
+            private BigRational yieldOf(ResourceKey resource, Set<ResourceKey> path, int depth) {
+                if (resource.equals(avoided)) {
+                    return BigRational.ONE;
+                }
+                if (path.contains(resource)) {
+                    return BigRational.ZERO;
+                }
+                if (yields.containsKey(resource)) {
+                    return yields.get(resource);
+                }
+                BigRational yield = searchYield(resource, path, depth);
+                yields.put(resource, yield);
+                return yield;
+            }
+
+            private BigRational searchYield(ResourceKey resource, Set<ResourceKey> path, int depth) {
+                if (depth >= LOOP_SEARCH_MAX_DEPTH || ++yieldVisits > LOOP_SEARCH_MAX_VISITS) {
+                    return null;
+                }
+                path.add(resource);
+                try {
+                    BigRational best = BigRational.ZERO;
+                    for (NormalizedRecipe recipe : producers.getOrDefault(resource, List.of())) {
+                        BigRational out = recipe.expectedOutputOf(resource);
+                        if (!out.isPositive()) {
+                            continue;
+                        }
+                        BigRational perCraft = BigRational.ZERO;
+                        boolean usable = true;
+                        for (IngredientSlot slot : recipe.inputs()) {
+                            BigRational used = slot.effectiveAmountPerCraft(null);
+                            if (slot.catalyst() || anyMadeWithout(slot)) {
+                                continue;
+                            }
+                            BigRational slotYield = bestYield(slot, path, depth + 1);
+                            if (slotYield == null) {
+                                return null;
+                            }
+                            if (!slotYield.isPositive()) {
+                                usable = false;
+                                break;
+                            }
+                            perCraft = perCraft.add(used.divide(slotYield));
+                        }
+                        if (!usable) {
+                            continue;
+                        }
+                        if (!perCraft.isPositive()) {
+                            // Made without Y after all (a search ran out of budget)
+                            return null;
+                        }
+                        BigRational yield = out.divide(perCraft);
+                        if (yield.compareTo(best) > 0) {
+                            best = yield;
+                        }
+                    }
+                    return best;
+                } finally {
+                    path.remove(resource);
+                }
+            }
+
+            /** Whether {@code resource} can be made without {@code avoided}. */
+            private boolean madeWithout(ResourceKey resource) {
+                Boolean known = made.get(resource);
+                if (known != null) {
+                    return known;
+                }
+                visits = 0;
+                boolean result = made(resource, new HashSet<>(), 0);
+                if (visits <= LOOP_SEARCH_MAX_VISITS) {
+                    made.put(resource, result);
+                }
+                return result;
+            }
+
+            private boolean made(ResourceKey resource, Set<ResourceKey> path, int depth) {
+                if (resource.equals(avoided)) {
+                    return false;
+                }
+                List<NormalizedRecipe> list = producers.get(resource);
+                if (list == null) {
+                    return true;
+                }
+                Integer steps = genuineSteps.get(resource);
+                if (steps == null) {
+                    return false;
+                }
+                if (floor == UNREACHABLE || steps <= floor || proven.contains(resource)) {
+                    return true;
+                }
+                if (path.contains(resource)) {
+                    return false;
+                }
+                if (depth >= LOOP_SEARCH_MAX_DEPTH || ++visits > LOOP_SEARCH_MAX_VISITS) {
+                    return true;
+                }
+                path.add(resource);
+                try {
+                    for (NormalizedRecipe recipe : list) {
+                        boolean all = true;
+                        for (IngredientSlot slot : recipe.inputs()) {
+                            if (slot.catalyst()) {
+                                continue;
+                            }
+                            boolean any = false;
+                            for (ResourceKey candidate : slot.candidates()) {
+                                if (made(candidate, path, depth + 1)) {
+                                    any = true;
+                                    break;
+                                }
+                            }
+                            if (!any) {
+                                all = false;
+                                break;
+                            }
+                        }
+                        if (all) {
+                            proven.add(resource);
+                            return true;
+                        }
+                    }
+                    return false;
+                } finally {
+                    path.remove(resource);
+                }
+            }
+        }
         /**
          * Rank steps: repeats {@link #computeMinimumSteps} with more raw materials until every producible resource
          * is settled. Each round adds the closed loops among the unsettled resources: strongly connected groups whose

@@ -40,9 +40,11 @@ public final class UpgradeFormulas {
      *
      * <p>Verified against MekanismUtils.java (release/1.20.x & release/1.21.x):
      * <ul>
-     *   <li>ticksD = baseTicks * M^(-speed / maxSpeed)</li>
-     *   <li>energyPerTick = baseFePerTick * M^(2 * speed / maxSpeed - energy / maxEnergy)</li>
-     *   <li>secondaryInputMultiplier (when supportsGasUpgrade): M^(speed / maxSpeed - gas / maxGas)</li>
+     *   <li>ticksD = baseTicks * M^(-speed / maxSpeed); timing decides how it becomes operations</li>
+     *   <li>energyPerTick = baseFePerTick * M^(2 * speed / maxSpeed - energy / maxEnergy), per operation run in
+     *       the tick</li>
+     *   <li>gas per tick = base * M^(2 * speed / maxSpeed - gas / maxGas), so per operation the recipe amount
+     *       (base * baseTicks) scales by that times ticks / baseTicks (when supportsGasUpgrade)</li>
      *   <li>AME ExtraUpgrade.STACK: batch = 1 &lt;&lt; stack (BlockEntityProgressFactory.java:146)</li>
      *   <li>AME AMEUpgrade.HYPER_SPEED: batch = 2 &lt;&lt; hyperSpeed (BECompactSPS.java:57)</li>
      * </ul>
@@ -53,18 +55,55 @@ public final class UpgradeFormulas {
             int maxEnergyUpgrades,
             int maxGasUpgrades,
             boolean supportsGasUpgrade,
-            boolean supportsStackUpgrade
+            boolean supportsStackUpgrade,
+            boolean supportsHyperSpeedUpgrade,
+            OperationTiming timing
+    ) {
+        return exponentialMekanism(maxUpgradeMultiplier, maxSpeedUpgrades, maxEnergyUpgrades, maxGasUpgrades,
+                supportsGasUpgrade, supportsStackUpgrade, supportsHyperSpeedUpgrade, timing, 0.0d);
+    }
+
+    /**
+     * As above, with Mekanism: Empowered's upgrades. They act only once the speed upgrades are full, with
+     * {@code E = empoweredMultiplier} (its own config, 20 by default) and {@code es}/{@code ee} the empowered
+     * speed/energy counts out of 8 (MixinImplMekanismUtils, MixinImplTileMachineKt, 1.20.1-1.3.1):
+     * <ul>
+     *   <li>ticksD is further multiplied by E^(-es / 8)</li>
+     *   <li>a machine that works every tick runs (int) (2^speed + 2 * 2^es) operations a tick</li>
+     *   <li>energy per tick is further multiplied by E^((2 * es - ee) / 8) when es &gt; 0</li>
+     * </ul>
+     * Gas usage per tick is left alone, so gas per operation follows the shorter time.
+     *
+     * @param empoweredMultiplier E, or 0 when Mekanism: Empowered is not installed
+     */
+    public static UpgradeFormula exponentialMekanism(
+            double maxUpgradeMultiplier,
+            int maxSpeedUpgrades,
+            int maxEnergyUpgrades,
+            int maxGasUpgrades,
+            boolean supportsGasUpgrade,
+            boolean supportsStackUpgrade,
+            boolean supportsHyperSpeedUpgrade,
+            OperationTiming timing,
+            double empoweredMultiplier
     ) {
         return (spec, upgrades, tier) -> {
             int speed = clamp(upgrades.getOrDefault(UpgradeType.MEKANISM_SPEED.id(), 0), 0, maxSpeedUpgrades);
+            boolean empowered = empoweredMultiplier > 0.0d && maxSpeedUpgrades > 0 && speed >= maxSpeedUpgrades;
+            int empSpeed = empowered ? clamp(upgrades.getOrDefault(UpgradeType.EMPOWERED_SPEED.id(), 0),
+                    0, UpgradeType.EMPOWERED_SPEED.maxCount()) : 0;
+            int empEnergy = empowered ? clamp(upgrades.getOrDefault(UpgradeType.EMPOWERED_ENERGY.id(), 0),
+                    0, UpgradeType.EMPOWERED_ENERGY.maxCount()) : 0;
+            double empSpeedFrac = (double) empSpeed / UpgradeType.EMPOWERED_SPEED.maxCount();
             int energy = clamp(upgrades.getOrDefault(UpgradeType.MEKANISM_ENERGY.id(), 0), 0, maxEnergyUpgrades);
             int gas = clamp(upgrades.getOrDefault(UpgradeType.MEKANISM_GAS.id(), 0), 0, maxGasUpgrades);
             int stack = supportsStackUpgrade
                     ? clamp(upgrades.getOrDefault(UpgradeType.AME_STACK.id(), 0), 0, UpgradeType.AME_STACK.maxCount())
                     : 0;
-            int hyperSpeed = clamp(
-                    upgrades.getOrDefault(UpgradeType.AME_HYPER_SPEED.id(), 0), 0, UpgradeType.AME_HYPER_SPEED.maxCount()
-            );
+            int hyperSpeed = supportsHyperSpeedUpgrade
+                    ? clamp(upgrades.getOrDefault(UpgradeType.AME_HYPER_SPEED.id(), 0),
+                            0, UpgradeType.AME_HYPER_SPEED.maxCount())
+                    : 0;
 
             double speedFrac = maxSpeedUpgrades > 0 ? (double) speed / maxSpeedUpgrades : 0.0d;
             double energyFrac = maxEnergyUpgrades > 0 ? (double) energy / maxEnergyUpgrades : 0.0d;
@@ -72,9 +111,10 @@ public final class UpgradeFormulas {
 
             double speedFactor = Math.pow(maxUpgradeMultiplier, speedFrac);
             double energyFactor = Math.pow(maxUpgradeMultiplier, 2.0d * speedFrac - energyFrac);
-            double secondaryFactor = supportsGasUpgrade
-                    ? Math.pow(maxUpgradeMultiplier, speedFrac - gasFrac)
-                    : 1.0d;
+            if (empSpeed > 0) {
+                energyFactor *= Math.pow(empoweredMultiplier,
+                        (2 * empSpeed - Math.min(empEnergy, Math.max(empSpeed, 8))) / 8.0d);
+            }
 
             // Exact bit-shift batching from AME BlockEntityProgressFactory (1 << stack) and BECompactSPS (2 << hyper)
             BigInteger batchMult = BigInteger.ONE.shiftLeft(stack);
@@ -83,20 +123,58 @@ public final class UpgradeFormulas {
             }
             BigRational batchMultRational = BigRational.of(batchMult);
 
-            BigRational rawTicks = spec.baseTicks()
-                    .divide(BigRational.ofDouble(speedFactor))
-                    .divide(tier.speedMultiplier());
+            // Operations a machine runs in one tick, and whether each of them draws the per-tick energy
+            BigRational tickOps = BigRational.ONE;
+            boolean energyPerOperation = false;
+            BigRational effectiveTicks;
+            switch (timing) {
+                case WHOLE_TICKS, WHOLE_TICKS_REPEATING -> {
+                    // MekanismUtils.getTicks: (int) (base * M^(-speed)) in double, and a recipe takes at least a tick
+                    double ticksD = spec.baseTicks().toDouble() * Math.pow(maxUpgradeMultiplier, -speedFrac)
+                            / tier.speedMultiplier().toDouble();
+                    if (empowered) {
+                        ticksD *= Math.pow(empoweredMultiplier, -empSpeedFrac);
+                    }
+                    effectiveTicks = spec.baseTicks().isPositive()
+                            ? BigRational.of(Math.max(1L, (long) ticksD))
+                            : BigRational.ZERO;
+                    if (timing == OperationTiming.WHOLE_TICKS_REPEATING && ticksD > 0.0d && ticksD < 1.0d) {
+                        tickOps = BigRational.of(Math.max(1L, (long) (1.0d / ticksD)));
+                        energyPerOperation = true;
+                    }
+                }
+                case DOUBLING_PER_SPEED -> {
+                    effectiveTicks = spec.baseTicks().divide(tier.speedMultiplier());
+                    tickOps = empowered
+                            ? BigRational.of((long) (Math.pow(2.0d, speed) + 2.0d * Math.pow(2.0d, empSpeed)))
+                            : BigRational.of(BigInteger.ONE.shiftLeft(speed));
+                    energyPerOperation = true;
+                }
+                default -> {
+                    BigRational rawTicks = spec.baseTicks()
+                            .divide(BigRational.ofDouble(speedFactor))
+                            .divide(tier.speedMultiplier());
+                    effectiveTicks = rawTicks;
+                    if (rawTicks.isPositive() && rawTicks.compareTo(BigRational.ONE) < 0) {
+                        tickOps = BigRational.ONE.divide(rawTicks);
+                        effectiveTicks = BigRational.ONE;
+                    }
+                }
+            }
 
-            BigRational subTickOps = BigRational.ONE;
-            BigRational effectiveTicks = rawTicks;
-            if (rawTicks.isPositive() && rawTicks.compareTo(BigRational.ONE) < 0) {
-                subTickOps = BigRational.ONE.divide(rawTicks);
-                effectiveTicks = BigRational.ONE;
+            BigRational secondaryFactor = BigRational.ONE;
+            if (supportsGasUpgrade) {
+                boolean wholeTicks = timing == OperationTiming.WHOLE_TICKS
+                        || timing == OperationTiming.WHOLE_TICKS_REPEATING;
+                secondaryFactor = wholeTicks && spec.baseTicks().isPositive()
+                        ? BigRational.ofDouble(Math.pow(maxUpgradeMultiplier, 2.0d * speedFrac - gasFrac))
+                                .multiply(effectiveTicks).divide(spec.baseTicks())
+                        : BigRational.ofDouble(Math.pow(maxUpgradeMultiplier, speedFrac - gasFrac));
             }
 
             BigRational opsPerBatch = BigRational.of(tier.parallelSlots())
                     .multiply(batchMultRational)
-                    .multiply(subTickOps);
+                    .multiply(tickOps);
             BigRational opsPerTick = effectiveTicks.isPositive()
                     ? opsPerBatch.divide(effectiveTicks)
                     : opsPerBatch;
@@ -105,6 +183,7 @@ public final class UpgradeFormulas {
                     .multiply(BigRational.ofDouble(energyFactor))
                     .multiply(BigRational.of(tier.parallelSlots()))
                     .multiply(batchMultRational)
+                    .multiply(energyPerOperation ? tickOps : BigRational.ONE)
                     .multiply(tier.energyMultiplier());
             BigRational fePerOp = opsPerTick.isPositive()
                     ? fePerTick.divide(opsPerTick)
@@ -116,7 +195,7 @@ public final class UpgradeFormulas {
                     opsPerTick,
                     fePerTick,
                     fePerOp,
-                    BigRational.ofDouble(secondaryFactor)
+                    secondaryFactor
             );
         };
     }

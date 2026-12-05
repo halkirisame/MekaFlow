@@ -1554,7 +1554,7 @@ public final class ChartCanvasRenderer {
             return tr("screen.mekaflow.node.no_run");
         }
         CalculationMode mode = graph.config().calculationMode();
-        boolean instant = node.recipe() != null && node.recipe().processSpec().isInstantCrafting();
+        boolean instant = node.recipe() != null && node.recipe().processSpec().isInstant();
         String crafts = QuantityFormatter.formatCount(node.craftCount());
         String fe = node.activeFePerTick().isPositive()
                 ? QuantityFormatter.formatEnergyPerTick(node.activeFePerTick()) : "";

@@ -8,6 +8,11 @@ import java.util.Objects;
 
 /**
  * Processing metadata attached to a NormalizedRecipe (base duration, base FE/t, tiers, upgrades).
+ *
+ * @param formula the upgrade formula; its name is {@link #formulaId()}
+ * @param isInstant the process takes no time (crafting table, stonecutter, smithing, Mekanism conversions):
+ *                it is counted in crafts, never in ticks or machines (see {@link #instant()}). A manual
+ *                override (accuracy USER_DEFINED) is a real time and is not instant
  */
 public record ProcessSpec(
         BigRational baseTicks,
@@ -15,10 +20,13 @@ public record ProcessSpec(
         MachineTier defaultTier,
         List<MachineTier> availableTiers,
         List<UpgradeType> supportedUpgrades,
-        String formulaId,
         UpgradeFormula formula,
-        AccuracyLevel accuracy
+        AccuracyLevel accuracy,
+        boolean isInstant
 ) {
+    public static final String PASSTHROUGH_ID = "passthrough";
+    public static final String INSTANT_ID = "instant";
+
     public ProcessSpec {
         Objects.requireNonNull(baseTicks, "baseTicks");
         Objects.requireNonNull(baseFePerTick, "baseFePerTick");
@@ -30,34 +38,50 @@ public record ProcessSpec(
                 ? List.of(defaultTier)
                 : List.copyOf(availableTiers);
         supportedUpgrades = supportedUpgrades == null ? List.of() : List.copyOf(supportedUpgrades);
-        formulaId = formulaId == null ? "passthrough" : formulaId;
-        formula = formula == null ? UpgradeFormulas.passthrough() : formula;
+        formula = formula == null ? passthroughFormula() : formula;
         accuracy = accuracy == null ? AccuracyLevel.UNKNOWN : accuracy;
     }
 
-    public static ProcessSpec unknown() {
-        return new ProcessSpec(
-                BigRational.ZERO,
-                BigRational.ZERO,
-                MachineTier.NORMAL,
-                List.of(MachineTier.NORMAL),
-                List.of(),
-                "passthrough",
-                UpgradeFormulas.passthrough(),
-                AccuracyLevel.UNKNOWN
-        );
+    /**
+     * A timed process whose formula is named {@code formulaId}: the name is bound to the formula here and
+     * kept with it, so it cannot drift from what the formula computes.
+     */
+    public ProcessSpec(BigRational baseTicks, BigRational baseFePerTick, MachineTier defaultTier,
+                       List<MachineTier> availableTiers, List<UpgradeType> supportedUpgrades,
+                       String formulaId, UpgradeFormula formula, AccuracyLevel accuracy) {
+        this(baseTicks, baseFePerTick, defaultTier, availableTiers, supportedUpgrades,
+                formula == null ? passthroughFormula()
+                        : UpgradeFormula.named(formulaId == null ? PASSTHROUGH_ID : formulaId, formula),
+                accuracy, false);
     }
 
-    public static ProcessSpec craftingInstant() {
+    private static UpgradeFormula passthroughFormula() {
+        return UpgradeFormula.named(PASSTHROUGH_ID, UpgradeFormulas.passthrough());
+    }
+
+    /** The name of {@link #formula()}. */
+    public String formulaId() {
+        return formula.id();
+    }
+
+    public static ProcessSpec unknown() {
+        return simple(BigRational.ZERO, BigRational.ZERO, AccuracyLevel.UNKNOWN);
+    }
+
+    /**
+     * A process that takes no time and no energy: crafting table, stonecutter, smithing table, and Mekanism's
+     * conversions. The one way to say "instant".
+     */
+    public static ProcessSpec instant() {
         return new ProcessSpec(
-                BigRational.ONE,
+                BigRational.ZERO,
                 BigRational.ZERO,
                 MachineTier.NORMAL,
                 List.of(MachineTier.NORMAL),
                 List.of(),
-                "passthrough",
-                UpgradeFormulas.passthrough(),
-                AccuracyLevel.EXACT
+                UpgradeFormula.named(INSTANT_ID, (spec, upgrades, tier) -> ProcessMetrics.instant()),
+                AccuracyLevel.EXACT,
+                true
         );
     }
 
@@ -68,38 +92,32 @@ public record ProcessSpec(
                 MachineTier.NORMAL,
                 List.of(MachineTier.NORMAL),
                 List.of(),
-                "passthrough",
-                UpgradeFormulas.passthrough(),
-                accuracy
+                passthroughFormula(),
+                accuracy,
+                false
         );
     }
 
-    /**
-     * A {@link #craftingInstant()} recipe (crafting table, stonecutter, smithing): the one tick per craft is a
-     * placeholder, not a machine time, so the UI shows a craft count instead of a duration.
-     * A manual override (accuracy USER_DEFINED) is a real time and is not instant.
-     */
-    public boolean isInstantCrafting() {
-        return accuracy == AccuracyLevel.EXACT && baseTicks.equals(BigRational.ONE) && baseFePerTick.isZero()
-                && supportedUpgrades.isEmpty();
-    }
-
     public ProcessMetrics evaluate(Map<String, Integer> upgradeCounts, MachineTier selectedTier) {
+        if (isInstant) {
+            return ProcessMetrics.instant();
+        }
         MachineTier tier = selectedTier != null ? selectedTier : defaultTier;
         Map<String, Integer> counts = upgradeCounts != null ? upgradeCounts : Map.of();
         return formula.evaluate(this, counts, tier);
     }
 
     public ProcessSpec withManualOverride(BigRational overrideTicks, BigRational overrideFePerTick) {
+        // An instant process has no formula worth keeping: the override's time runs through passthrough
         return new ProcessSpec(
                 overrideTicks != null ? overrideTicks : baseTicks,
                 overrideFePerTick != null ? overrideFePerTick : baseFePerTick,
                 defaultTier,
                 availableTiers,
                 supportedUpgrades,
-                formulaId,
-                formula,
-                AccuracyLevel.USER_DEFINED
+                isInstant ? passthroughFormula() : formula,
+                AccuracyLevel.USER_DEFINED,
+                false
         );
     }
 }

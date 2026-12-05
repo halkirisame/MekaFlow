@@ -4,6 +4,7 @@ import com.mekaflow.core.graph.ChartDirection;
 import com.mekaflow.core.model.ResourceKey;
 import com.mekaflow.neoforge.client.ClientStockCache;
 import com.mekaflow.neoforge.client.ClientStockEvents;
+import com.mekaflow.neoforge.client.RecipeDumpCommand;
 import com.mekaflow.neoforge.client.ui.ChartSessionState;
 import com.mekaflow.neoforge.client.ui.FlowChartScreen;
 import com.mekaflow.neoforge.extract.JeiRecipeScreenOverlay;
@@ -66,6 +67,7 @@ public final class MekaFlowClientNeoForge {
         NeoForge.EVENT_BUS.addListener(MekaFlowClientNeoForge::onKeyPressedPre);
         NeoForge.EVENT_BUS.addListener(MekaFlowClientNeoForge::onLoggingOut);
         ClientStockEvents.register();
+        RecipeDumpCommand.register();
         ClientPacketHooks.install(
                 protocolVersion -> ClientStockCache.setServerModPresent(true),
                 ClientStockCache::applyServerSnapshot,

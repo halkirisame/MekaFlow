@@ -3,6 +3,7 @@ package com.mekaflow.neoforge.provider;
 import com.mekaflow.core.math.BigRational;
 import com.mekaflow.core.model.AccuracyLevel;
 import com.mekaflow.core.model.MachineTier;
+import com.mekaflow.core.model.OperationTiming;
 import com.mekaflow.core.model.ProcessSpec;
 import com.mekaflow.core.model.UpgradeFormulas;
 import com.mekaflow.core.model.UpgradeType;
@@ -110,7 +111,9 @@ public final class AmeProcessProvider implements ModProcessProvider {
                         MAX_UPGRADES,
                         MAX_UPGRADES,
                         false,
-                        true
+                        true,
+                        upgrades.contains(UpgradeType.AME_HYPER_SPEED),
+                        OperationTiming.FRACTIONAL
                 ),
                 rule.accuracy()
         );

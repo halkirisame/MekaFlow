@@ -10,9 +10,9 @@ class ProcessSpecTest {
 
     @Test
     void onlyTheCraftingPlaceholderIsInstantCrafting() {
-        assertTrue(ProcessSpec.craftingInstant().isInstantCrafting());
-        assertFalse(ProcessSpec.simple(BigRational.of(200L), BigRational.ZERO, AccuracyLevel.EXACT).isInstantCrafting());
-        assertFalse(ProcessSpec.unknown().isInstantCrafting());
-        assertFalse(ProcessSpec.craftingInstant().withManualOverride(BigRational.ONE, null).isInstantCrafting());
+        assertTrue(ProcessSpec.instant().isInstant());
+        assertFalse(ProcessSpec.simple(BigRational.of(200L), BigRational.ZERO, AccuracyLevel.EXACT).isInstant());
+        assertFalse(ProcessSpec.unknown().isInstant());
+        assertFalse(ProcessSpec.instant().withManualOverride(BigRational.ONE, null).isInstant());
     }
 }

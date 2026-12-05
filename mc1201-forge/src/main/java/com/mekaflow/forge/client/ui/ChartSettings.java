@@ -9,6 +9,7 @@ import com.mekaflow.core.index.RecipeTierPolicy;
 import com.mekaflow.core.layout.LayoutDirection;
 import com.mekaflow.core.math.BigRational;
 import com.mekaflow.core.model.ResourceKey;
+import com.mekaflow.core.model.UpgradeType;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -41,7 +42,23 @@ public final class ChartSettings {
     private final Set<ResourceKey> stopResources = new LinkedHashSet<>();
     private final Map<ResourceKey, String> recipeOverrides = new LinkedHashMap<>();
     private final Map<String, NodeOverride> nodeOverrides = new LinkedHashMap<>();
-    private final Map<String, Integer> globalUpgradePreset = new LinkedHashMap<>();
+    /**
+     * Every upgrade at its maximum, assumed until the player picks a reduced preset. A machine takes only the
+     * upgrades it supports, so listing them all is safe.
+     */
+    public static final Map<String, Integer> DEFAULT_UPGRADE_PRESET = Map.of(
+            UpgradeType.MEKANISM_SPEED.id(), UpgradeType.MEKANISM_SPEED.maxCount(),
+            UpgradeType.MEKANISM_ENERGY.id(), UpgradeType.MEKANISM_ENERGY.maxCount(),
+            UpgradeType.MEKANISM_GAS.id(), UpgradeType.MEKANISM_GAS.maxCount(),
+            UpgradeType.AME_STACK.id(), UpgradeType.AME_STACK.maxCount(),
+            UpgradeType.AME_HYPER_SPEED.id(), UpgradeType.AME_HYPER_SPEED.maxCount(),
+            UpgradeType.AME_STARDUST_SPEED.id(), UpgradeType.AME_STARDUST_SPEED.maxCount(),
+            UpgradeType.EMPOWERED_SPEED.id(), UpgradeType.EMPOWERED_SPEED.maxCount(),
+            UpgradeType.EMPOWERED_ENERGY.id(), UpgradeType.EMPOWERED_ENERGY.maxCount(),
+            UpgradeType.AE2_ACCELERATION.id(), UpgradeType.AE2_ACCELERATION.maxCount(),
+            UpgradeType.AE2_ACCELERATION_5.id(), UpgradeType.AE2_ACCELERATION_5.maxCount());
+
+    private final Map<String, Integer> globalUpgradePreset = new LinkedHashMap<>(DEFAULT_UPGRADE_PRESET);
     private String globalTierPreset;
 
     public BigRational targetQuantity() {

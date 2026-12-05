@@ -1,7 +1,8 @@
 package com.mekaflow.core.model;
 
 /**
- * Unified resource type covering items, fluids, Mekanism 1.20.1/1.21.1 chemicals, energy, and custom types.
+ * Unified resource type covering items, fluids, Mekanism 1.20.1/1.21.1 chemicals, and custom types.
+ * Energy is not a resource: it is carried as FE/t on {@link ProcessSpec} and {@link ProcessMetrics}.
  */
 public enum ResourceKind {
     ITEM("item", false),
@@ -11,7 +12,6 @@ public enum ResourceKind {
     PIGMENT("mek_pigment", true),
     SLURRY("mek_slurry", true),
     CHEMICAL("mek_chemical", true),
-    ENERGY("energy", false),
     CUSTOM("custom", false);
 
     private final String prefix;

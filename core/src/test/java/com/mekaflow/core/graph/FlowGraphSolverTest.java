@@ -9,6 +9,7 @@ import com.mekaflow.core.math.BigRational;
 import com.mekaflow.core.model.AccuracyLevel;
 import com.mekaflow.core.model.IngredientSlot;
 import com.mekaflow.core.model.MachineTier;
+import com.mekaflow.core.model.OperationTiming;
 import com.mekaflow.core.model.NormalizedRecipe;
 import com.mekaflow.core.model.OutputSlot;
 import com.mekaflow.core.model.ProcessMetrics;
@@ -42,7 +43,8 @@ class FlowGraphSolverTest {
                 List.of(UpgradeType.MEKANISM_SPEED, UpgradeType.MEKANISM_ENERGY, UpgradeType.MEKANISM_GAS,
                         UpgradeType.AME_STACK, UpgradeType.AME_HYPER_SPEED),
                 "mekanism_exp",
-                UpgradeFormulas.exponentialMekanism(10.0d, 8, 8, 8, supportsGasUpgrade, true),
+                UpgradeFormulas.exponentialMekanism(10.0d, 8, 8, 8, supportsGasUpgrade, true, true,
+                        OperationTiming.FRACTIONAL),
                 AccuracyLevel.CONFIG_DERIVED
         );
     }
@@ -115,10 +117,10 @@ class FlowGraphSolverTest {
                         List.of(OutputSlot.of(basicCircuit, 1)), mekanismSpec(200, 20, false), "mekanism", 10))
                 .addRecipe(new NormalizedRecipe("r:adv", "minecraft:crafting", "Crafting", null,
                         List.of(IngredientSlot.of(basicCircuit, 1), IngredientSlot.of(alloy, 2)),
-                        List.of(OutputSlot.of(advCircuit, 1)), ProcessSpec.craftingInstant(), "jei", 10))
+                        List.of(OutputSlot.of(advCircuit, 1)), ProcessSpec.instant(), "jei", 10))
                 .addRecipe(new NormalizedRecipe("r:elite", "minecraft:crafting", "Crafting", null,
                         List.of(IngredientSlot.of(advCircuit, 2), IngredientSlot.of(alloy, 2)),
-                        List.of(OutputSlot.of(eliteCircuit, 1)), ProcessSpec.craftingInstant(), "jei", 10))
+                        List.of(OutputSlot.of(eliteCircuit, 1)), ProcessSpec.instant(), "jei", 10))
                 .build();
 
         FlowGraphSolver solver = new FlowGraphSolver(index);
@@ -394,7 +396,7 @@ class FlowGraphSolverTest {
                                 IngredientSlot.of(iron, 1), IngredientSlot.of(iron, 1)
                         ),
                         List.of(OutputSlot.of(chestplate, 1)),
-                        ProcessSpec.craftingInstant(), "jei", 10))
+                        ProcessSpec.instant(), "jei", 10))
                 .build();
 
         FlowGraph graph = new FlowGraphSolver(index).solve(
@@ -442,7 +444,7 @@ class FlowGraphSolverTest {
     private static NormalizedRecipe craft(String id, ResourceKey machine, List<IngredientSlot> inputs,
                                           List<OutputSlot> outputs, int priority) {
         return new NormalizedRecipe(id, "minecraft:crafting", "Crafting", machine, inputs, outputs,
-                ProcessSpec.craftingInstant(), "jei", priority);
+                ProcessSpec.instant(), "jei", priority);
     }
 
     private static boolean hasFeedback(FlowGraph graph) {
@@ -616,7 +618,7 @@ class FlowGraphSolverTest {
 
     private static NormalizedRecipe crafting(String id, List<IngredientSlot> inputs, ResourceKey output, long count) {
         return new NormalizedRecipe(id, "minecraft:crafting", "Crafting", null, inputs,
-                List.of(OutputSlot.of(output, count)), ProcessSpec.craftingInstant(), "jei", 10);
+                List.of(OutputSlot.of(output, count)), ProcessSpec.instant(), "jei", 10);
     }
 
     @Test
@@ -748,5 +750,79 @@ class FlowGraphSolverTest {
         // Wheat from a hay bale made only from wheat walks the loop backwards: wheat stays raw as before
         FlowGraph grain = solver.solve(ChartConfig.builder(wheat).targetQuantity(1).maxDepth(8).build());
         assertEquals(Map.of(wheat, BigRational.ONE), grain.summary().netRawMaterials());
+    }
+
+    @Test
+    void anvilRepairDoesNotPushTheOnlyRealRecipeOutAsFarDeeper() {
+        // A modded bow made only in a deep machine; JEI/EMI also list anvil repairs that take the bow itself.
+        // The anvil is shallow, so A1 once measured the apparatus against it and left the bow raw at the root
+        ResourceKey log = ResourceKey.item("minecraft:oak_log", "Oak Log");
+        ResourceKey anvil = ResourceKey.item("minecraft:anvil", "Anvil");
+        ResourceKey part1 = ResourceKey.item("test:part1", "Part 1");
+        ResourceKey part2 = ResourceKey.item("test:part2", "Part 2");
+        ResourceKey part3 = ResourceKey.item("test:part3", "Part 3");
+        ResourceKey apparatus = ResourceKey.item("test:apparatus", "Apparatus");
+        ResourceKey string = ResourceKey.item("minecraft:string", "String");
+        ResourceKey stick = ResourceKey.item("minecraft:stick", "Stick");
+        ResourceKey bow = ResourceKey.item("test:dream_bow", "Dream Bow");
+        List<NormalizedRecipe> repairs = List.of(
+                craft("minecraft:anvil.self_repair.dream_bow", anvil,
+                        List.of(IngredientSlot.of(bow, 2)), List.of(OutputSlot.of(bow, 1)), 10),
+                craft("minecraft:anvil.repair.dream_bow", anvil,
+                        List.of(IngredientSlot.of(bow, 1), IngredientSlot.of(string, 1)),
+                        List.of(OutputSlot.of(bow, 1)), 10));
+        for (NormalizedRecipe repair : repairs) {
+            RecipeGraphIndex index = RecipeGraphIndex.builder()
+                    .addRecipe(crafting("minecraft:anvil", List.of(IngredientSlot.of(log, 1)), anvil, 1))
+                    .addRecipe(crafting("test:part1", List.of(IngredientSlot.of(log, 1)), part1, 1))
+                    .addRecipe(crafting("test:part2", List.of(IngredientSlot.of(part1, 1)), part2, 1))
+                    .addRecipe(crafting("test:part3", List.of(IngredientSlot.of(part2, 1)), part3, 1))
+                    .addRecipe(crafting("test:apparatus", List.of(IngredientSlot.of(part3, 1)), apparatus, 1))
+                    .addRecipe(craft("test:dream_bow", apparatus,
+                            List.of(IngredientSlot.of(string, 3), IngredientSlot.of(stick, 3)),
+                            List.of(OutputSlot.of(bow, 1)), 10))
+                    .addRecipe(repair)
+                    .build();
+
+            FlowGraph graph = new FlowGraphSolver(index).solve(ChartConfig.builder(bow).targetQuantity(1).maxDepth(8).build());
+
+            // Before: the root was a raw material with no recipe at all
+            assertEquals(NodeKind.PRODUCTION, nodeOf(graph, bow).kind(), repair.recipeId());
+            assertEquals("test:dream_bow", nodeOf(graph, bow).recipe().recipeId(), repair.recipeId());
+            assertEquals(Map.of(string, BigRational.of(3), stick, BigRational.of(3)),
+                    graph.summary().netRawMaterials(), repair.recipeId());
+        }
+    }
+
+    @Test
+    void nuggetComesFromItsIngotRatherThanFromSmeltingGearBack() {
+        // Vanilla's shape: one blasting recipe takes any iron tool or armor, chainmail included. Chainmail is only
+        // repaired on an anvil (never crafted) and horse armor has no recipe, so both look like raw materials one
+        // step away, closer than the ingot two steps away
+        ResourceKey table = ResourceKey.item("minecraft:crafting_table", "Crafting Table");
+        ResourceKey furnace = ResourceKey.item("minecraft:blast_furnace", "Blast Furnace");
+        ResourceKey ore = ResourceKey.item("minecraft:raw_iron", "Raw Iron");
+        ResourceKey ingot = ResourceKey.item("minecraft:iron_ingot", "Iron Ingot");
+        ResourceKey nugget = ResourceKey.item("minecraft:iron_nugget", "Iron Nugget");
+        ResourceKey pickaxe = ResourceKey.item("minecraft:iron_pickaxe", "Iron Pickaxe");
+        ResourceKey chainmail = ResourceKey.item("minecraft:chainmail_boots", "Chainmail Boots");
+        ResourceKey horseArmor = ResourceKey.item("minecraft:iron_horse_armor", "Iron Horse Armor");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(atTable("minecraft:iron_ingot_from_blasting", furnace, ore, 1, ingot, 1))
+                .addRecipe(atTable("minecraft:iron_nugget", table, ingot, 1, nugget, 9))
+                .addRecipe(atTable("minecraft:iron_ingot_from_nuggets", table, nugget, 9, ingot, 1))
+                .addRecipe(atTable("minecraft:iron_pickaxe", table, ingot, 3, pickaxe, 1))
+                .addRecipe(craft("minecraft:anvil.self_repair.chainmail_boots", table,
+                        List.of(IngredientSlot.of(chainmail, 2)), List.of(OutputSlot.of(chainmail, 1)), 10))
+                .addRecipe(craft("minecraft:iron_nugget_from_blasting", furnace,
+                        List.of(IngredientSlot.tag("test:iron_gear", List.of(pickaxe, horseArmor, chainmail), BigRational.ONE)),
+                        List.of(OutputSlot.of(nugget, 1)), 10))
+                .build();
+
+        FlowGraph graph = new FlowGraphSolver(index).solve(ChartConfig.builder(nugget).targetQuantity(9).maxDepth(8).build());
+
+        // Before: nugget <= blasting 9 chainmail boots, raw
+        assertEquals("minecraft:iron_nugget", nodeOf(graph, nugget).recipe().recipeId());
+        assertEquals(Map.of(ore, BigRational.ONE), graph.summary().netRawMaterials());
     }
 }

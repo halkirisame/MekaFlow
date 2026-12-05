@@ -74,9 +74,9 @@ dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
 
     // Pure-Java :core engine via Gradle Composite Build (included in dev runtime + Jar-in-Jar)
-    implementation 'com.mekaflow:mekaflow-core:0.1.0'
-    minecraftLibrary 'com.mekaflow:mekaflow-core:0.1.0'
-    jarJar('com.mekaflow:mekaflow-core:0.1.0') {
+    implementation 'com.mekaflow:mekaflow-core:0.1.1'
+    minecraftLibrary 'com.mekaflow:mekaflow-core:0.1.1'
+    jarJar('com.mekaflow:mekaflow-core:0.1.1') {
         jarJar.ranged(it, '[0.1.0,1.0)')
     }
 

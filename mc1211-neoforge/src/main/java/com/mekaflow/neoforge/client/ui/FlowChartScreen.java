@@ -64,11 +64,20 @@ public class FlowChartScreen extends Screen {
     private static final int TEXT_VALID = 0xFFE0E0E0;
     private static final int TEXT_INVALID = 0xFFFF5555;
 
+    /** Fully upgraded first (the default), then reduced, then none; each paired with its label key. */
     private static final List<Map<String, Integer>> UPGRADE_PRESETS = List.of(
-            Map.of(),
-            Map.of(UpgradeType.MEKANISM_SPEED.id(), 4),
-            Map.of(UpgradeType.MEKANISM_SPEED.id(), 8),
-            Map.of(UpgradeType.MEKANISM_SPEED.id(), 8, UpgradeType.MEKANISM_ENERGY.id(), 8)
+            ChartSettings.DEFAULT_UPGRADE_PRESET,
+            Map.of(UpgradeType.MEKANISM_SPEED.id(), 8, UpgradeType.MEKANISM_GAS.id(), 8),
+            Map.of(UpgradeType.MEKANISM_SPEED.id(), 4, UpgradeType.MEKANISM_GAS.id(), 8),
+            Map.of(UpgradeType.MEKANISM_GAS.id(), 8),
+            Map.of()
+    );
+    private static final List<String> UPGRADE_PRESET_KEYS = List.of(
+            "screen.mekaflow.preset.full",
+            "screen.mekaflow.preset.spd8",
+            "screen.mekaflow.preset.spd4",
+            "screen.mekaflow.preset.gas",
+            "screen.mekaflow.preset.off"
     );
 
     private final Screen parentScreen;
@@ -520,8 +529,11 @@ public class FlowChartScreen extends Screen {
         if (shortLabel) {
             return Math.max(26, font.width(tr("screen.mekaflow.preset.short")) + 10);
         }
-        return Math.max(52, maxLabelWidth("screen.mekaflow.preset.off", "screen.mekaflow.preset.spd4",
-                "screen.mekaflow.preset.spd8", "screen.mekaflow.preset.s8e8", "screen.mekaflow.preset.custom") + 12);
+        int labelW = font.width(tr("screen.mekaflow.preset.custom"));
+        for (String key : UPGRADE_PRESET_KEYS) {
+            labelW = Math.max(labelW, font.width(tr(key)));
+        }
+        return Math.max(52, labelW + 12);
     }
 
     private int patternButtonWidth(boolean shortLabel) {
@@ -1739,28 +1751,11 @@ public class FlowChartScreen extends Screen {
     }
 
     private String presetLabel() {
-        if (session.config() != null) {
-            Map<String, Integer> current = session.config().globalUpgradePreset();
-            if (current.isEmpty()) {
-                return tr("screen.mekaflow.preset.off");
-            }
-            for (int i = 1; i < UPGRADE_PRESETS.size(); i++) {
-                if (UPGRADE_PRESETS.get(i).equals(current)) {
-                    return presetLabelForIndex(i);
-                }
-            }
-            return tr("screen.mekaflow.preset.custom");
+        if (session.config() == null) {
+            return tr(UPGRADE_PRESET_KEYS.get(upgradePresetIndex));
         }
-        return presetLabelForIndex(upgradePresetIndex);
-    }
-
-    private static String presetLabelForIndex(int index) {
-        return switch (index) {
-            case 1 -> tr("screen.mekaflow.preset.spd4");
-            case 2 -> tr("screen.mekaflow.preset.spd8");
-            case 3 -> tr("screen.mekaflow.preset.s8e8");
-            default -> tr("screen.mekaflow.preset.off");
-        };
+        int index = UPGRADE_PRESETS.indexOf(session.config().globalUpgradePreset());
+        return tr(index >= 0 ? UPGRADE_PRESET_KEYS.get(index) : "screen.mekaflow.preset.custom");
     }
 
     protected void onExportRequested() {

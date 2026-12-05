@@ -4,20 +4,28 @@ import com.mekaflow.core.math.BigRational;
 import com.mekaflow.core.model.AccuracyLevel;
 import com.mekaflow.core.model.IngredientSlot;
 import com.mekaflow.core.model.MachineTier;
+import com.mekaflow.core.model.OperationTiming;
+import com.mekaflow.core.model.OutputSlot;
 import com.mekaflow.core.model.ProcessSpec;
+import com.mekaflow.core.model.ResourceKey;
 import com.mekaflow.core.model.ResourceKind;
 import com.mekaflow.core.model.UpgradeFormulas;
 import com.mekaflow.core.model.UpgradeType;
 import com.mekaflow.neoforge.ModIntegrations;
+import com.mekaflow.neoforge.extract.IngredientKeyMapper;
 import mekanism.api.recipes.ElectrolysisRecipe;
 import mekanism.api.recipes.NucleosynthesizingRecipe;
 import mekanism.api.recipes.PressurizedReactionRecipe;
+import mekanism.api.recipes.SawmillRecipe;
 import mekanism.common.config.MekanismConfig;
+import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 
@@ -76,8 +84,7 @@ public final class MekanismProcessProvider implements ModProcessProvider {
         }
 
         if (rule.instantFree()) {
-            ProcessSpec instantSpec = ProcessSpec.simple(
-                    BigRational.ZERO, BigRational.ZERO, AccuracyLevel.EXACT);
+            ProcessSpec instantSpec = ProcessSpec.instant();
             return new EnrichedRecipe(instantSpec, context.inputs(), context.outputs(), 0);
         }
 
@@ -90,10 +97,14 @@ public final class MekanismProcessProvider implements ModProcessProvider {
         BigRational baseFePerTick = joulesToFe(joulesPerTick);
 
         boolean astralLoaded = ModIntegrations.isLoaded(ModIntegrations.ASTRAL_MEKANISM);
-        boolean stackSupported = rule.factory() && astralLoaded;
+        // The stack upgrade is Mekanism: Extras'. Only Extras' own factories (TileEntityAdvancedFactory) take it;
+        // Extras does not add it to Mekanism's factories (mekanism_extras-1.21.1-1.2.1 jar)
+        boolean stackSupported = false;
 
         List<MachineTier> tiers = availableTiers(rule.factory(), astralLoaded);
-        List<UpgradeType> upgrades = supportedUpgrades(rule.gasUpgrade(), stackSupported);
+        List<UpgradeType> upgrades = rule.upgradeable()
+                ? supportedUpgrades(rule.gasUpgrade(), stackSupported)
+                : List.of();
 
         ProcessSpec spec = new ProcessSpec(
                 baseTicks,
@@ -108,7 +119,9 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                         MAX_UPGRADES,
                         MAX_UPGRADES,
                         rule.gasUpgrade(),
-                        stackSupported
+                        stackSupported,
+                        false,
+                        rule.timing()
                 ),
                 AccuracyLevel.CONFIG_DERIVED
         );
@@ -119,7 +132,41 @@ public final class MekanismProcessProvider implements ModProcessProvider {
         if (rule.gasUpgrade()) {
             inputs = markSecondaryChemicalInputs(inputs);
         }
-        return new EnrichedRecipe(spec, inputs, context.outputs(), 0);
+        return new EnrichedRecipe(spec, inputs, secondaryChanceApplied(context.rawRecipe(), context.outputs()), 0);
+    }
+
+    /**
+     * JEI lists the sawmill's secondary output without its chance, so it would count as always made.
+     * Restores the recipe's chance on an output only the secondary definition makes and that arrived as certain;
+     * EMI already carries the chance and is left as it is.
+     */
+    private static List<OutputSlot> secondaryChanceApplied(Object rawRecipe, List<OutputSlot> outputs) {
+        if (!(rawRecipe instanceof SawmillRecipe sawmill)) {
+            return outputs;
+        }
+        double chance = sawmill.getSecondaryChance();
+        if (!(chance > 0.0d && chance < 1.0d)) {
+            return outputs;
+        }
+        Set<ResourceKey> main = itemKeys(sawmill.getMainOutputDefinition());
+        Set<ResourceKey> secondary = itemKeys(sawmill.getSecondaryOutputDefinition());
+        BigRational secondaryChance = BigRational.ofDouble(chance);
+        List<OutputSlot> adjusted = new ArrayList<>(outputs.size());
+        for (OutputSlot slot : outputs) {
+            boolean onlySecondary = secondary.contains(slot.resource()) && !main.contains(slot.resource());
+            adjusted.add(onlySecondary && slot.chance().equals(BigRational.ONE)
+                    ? OutputSlot.withChance(slot.resource(), slot.amount(), secondaryChance)
+                    : slot);
+        }
+        return List.copyOf(adjusted);
+    }
+
+    private static Set<ResourceKey> itemKeys(List<ItemStack> stacks) {
+        Set<ResourceKey> keys = new HashSet<>();
+        for (ItemStack stack : stacks) {
+            IngredientKeyMapper.fromItemStack(stack).ifPresent(conversion -> keys.add(conversion.key()));
+        }
+        return keys;
     }
 
     /**
@@ -255,13 +302,13 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                 "mekanism:chemical_crystallizer", "mekanism:crystallizing");
         register(rules, fixed(() -> MekanismConfig.usage.chemicalOxidizer.get(), 100L, false, false),
                 "mekanism:chemical_oxidizer", "mekanism:oxidizing");
-        register(rules, fixed(() -> MekanismConfig.usage.chemicalInfuser.get(), 1L, false, false),
+        register(rules, fixed(() -> MekanismConfig.usage.chemicalInfuser.get(), 1L, false, false).everyTick(),
                 "mekanism:chemical_infuser", "mekanism:chemical_infusing");
-        register(rules, fixed(() -> MekanismConfig.usage.chemicalWasher.get(), 1L, false, false),
+        register(rules, fixed(() -> MekanismConfig.usage.chemicalWasher.get(), 1L, false, false).everyTick(),
                 "mekanism:chemical_washer", "mekanism:washing");
-        register(rules, fixed(() -> MekanismConfig.usage.isotopicCentrifuge.get(), 1L, false, false),
+        register(rules, fixed(() -> MekanismConfig.usage.isotopicCentrifuge.get(), 1L, false, false).everyTick(),
                 "mekanism:isotopic_centrifuge", "mekanism:centrifuging");
-        register(rules, fixed(() -> MekanismConfig.usage.rotaryCondensentrator.get(), 1L, false, false),
+        register(rules, fixed(() -> MekanismConfig.usage.rotaryCondensentrator.get(), 1L, false, false).everyTick(),
                 "mekanism:condensentrating", "mekanism:decondensentrating",
                 "mekanism:rotary_condensentrator");
         register(rules, new CategoryRule(
@@ -270,7 +317,7 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                         false,
                         false,
                         false,
-                        false),
+                        false).everyTick(),
                 "mekanism:electrolytic_separator", "mekanism:separating");
         register(rules, new CategoryRule(
                         raw -> MekanismConfig.usage.pressurizedReactionBase.get()
@@ -297,11 +344,11 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                 "mekanism:antiprotonic_nucleosynthesizer", "mekanism:nucleosynthesizing");
         register(rules, fixed(() -> MekanismConfig.usage.pigmentExtractor.get(), 100L, false, false),
                 "mekanism:pigment_extractor", "mekanism:pigment_extracting");
-        register(rules, fixed(() -> MekanismConfig.usage.pigmentMixer.get(), 1L, false, false),
+        register(rules, fixed(() -> MekanismConfig.usage.pigmentMixer.get(), 1L, false, false).everyTick(),
                 "mekanism:pigment_mixer", "mekanism:pigment_mixing");
         register(rules, fixed(() -> MekanismConfig.usage.paintingMachine.get(), 200L, false, false, true),
                 "mekanism:painting_machine", "mekanism:painting");
-        register(rules, fixed(() -> MekanismConfig.general.spsEnergyPerInput.get(), 1L, false, false),
+        register(rules, fixed(() -> MekanismConfig.general.spsEnergyPerInput.get(), 1L, false, false).withoutUpgrades(),
                 "mekanism:sps_casing", "mekanism:sps");
         register(rules, new CategoryRule(
                         raw -> 0L,
@@ -311,7 +358,7 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                         false,
                         true),
                 "mekanism:chemical_conversion", "mekanism:infusion_conversion", "mekanism:gas_conversion");
-        register(rules, fixed(() -> 0L, 1L, false, false),
+        register(rules, fixed(() -> 0L, 1L, false, false).withoutUpgrades(),
                 "mekanism:evaporating", "mekanism:thermal_evaporation_controller");
 
         return Map.copyOf(rules);
@@ -358,7 +405,31 @@ public final class MekanismProcessProvider implements ModProcessProvider {
             boolean gasUpgrade,
             boolean factory,
             boolean stripHelperCatalysts,
-            boolean instantFree
+            boolean instantFree,
+            OperationTiming timing,
+            boolean upgradeable
     ) {
+        /** A machine with a processing time that takes speed and energy upgrades. */
+        CategoryRule(Function<Object, Long> joulesPerTick,
+                     Function<Object, BigRational> baseTicks,
+                     boolean gasUpgrade,
+                     boolean factory,
+                     boolean stripHelperCatalysts,
+                     boolean instantFree) {
+            this(joulesPerTick, baseTicks, gasUpgrade, factory, stripHelperCatalysts, instantFree,
+                    OperationTiming.WHOLE_TICKS_REPEATING, true);
+        }
+
+        /** Works every tick and runs 2^speed operations a tick. */
+        CategoryRule everyTick() {
+            return new CategoryRule(joulesPerTick, baseTicks, gasUpgrade, factory, stripHelperCatalysts,
+                    instantFree, OperationTiming.DOUBLING_PER_SPEED, true);
+        }
+
+        /** A multiblock with no upgrade slots (SPS, thermal evaporation). */
+        CategoryRule withoutUpgrades() {
+            return new CategoryRule(joulesPerTick, baseTicks, gasUpgrade, factory, stripHelperCatalysts,
+                    instantFree, timing, false);
+        }
     }
 }

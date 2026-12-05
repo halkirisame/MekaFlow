@@ -43,6 +43,341 @@ class RecipeGraphIndexTest {
     }
 
     @Test
+    void rankCandidatesListsEveryProducerWithTheAutoSelectionFirst() {
+        ResourceKey stick = ResourceKey.item("minecraft:stick", "Stick");
+        ResourceKey planks = ResourceKey.item("minecraft:oak_planks", "Oak Planks");
+        ResourceKey log = ResourceKey.item("minecraft:oak_log", "Oak Log");
+        ResourceKey table = ResourceKey.item("minecraft:crafting_table", "Crafting Table");
+        RecipeGraphIndex.Builder builder = RecipeGraphIndex.builder()
+                .addRecipe(recipe("minecraft:oak_planks", null,
+                        List.of(IngredientSlot.of(log, 1)), List.of(OutputSlot.of(planks, 4))))
+                .addRecipe(recipe("minecraft:crafting_table", null,
+                        List.of(IngredientSlot.of(planks, 4)), List.of(OutputSlot.of(table, 1))))
+                // "z" sorts after every "a" recipe below, as minecraft:stick sorts after many mods' recipes
+                .addRecipe(recipe("z:stick", table,
+                        List.of(IngredientSlot.of(planks, 2)), List.of(OutputSlot.of(stick, 4))));
+        // Far more producers than the inspector used to show, each from a raw material through a far deeper machine
+        ResourceKey machine = ResourceKey.item("a:machine", "Machine");
+        ResourceKey previous = log;
+        for (int i = 0; i < 4; i++) {
+            ResourceKey part = ResourceKey.item("a:part_" + i, "Part " + i);
+            builder.addRecipe(recipe("a:part_" + i, null, List.of(IngredientSlot.of(previous, 1)),
+                    List.of(OutputSlot.of(part, 1))));
+            previous = part;
+        }
+        builder.addRecipe(recipe("a:machine", null, List.of(IngredientSlot.of(previous, 1)),
+                List.of(OutputSlot.of(machine, 1))));
+        for (int i = 0; i < 40; i++) {
+            ResourceKey scrap = ResourceKey.item("a:scrap_" + i, "Scrap " + i);
+            builder.addRecipe(recipe(String.format("a:stick_from_scrap_%02d", i), machine,
+                    List.of(IngredientSlot.of(scrap, 1)), List.of(OutputSlot.of(stick, 1))));
+        }
+        RecipeGraphIndex index = builder.build();
+
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            List<RecipeCandidate> ranked = index.rankCandidates(stick, Set.of(), policy);
+            assertEquals(index.producersOf(stick).size(), ranked.size(), policy.name());
+            assertEquals(Set.copyOf(index.producersOf(stick)),
+                    Set.copyOf(ranked.stream().map(RecipeCandidate::recipe).toList()), policy.name());
+            assertEquals(index.selectRecipe(stick, Set.of(), Map.of(), policy).recipe().orElseThrow(),
+                    ranked.get(0).recipe(), policy.name());
+        }
+        assertEquals("z:stick", index.rankCandidates(stick, Set.of(), RecipeTierPolicy.STANDARD)
+                .get(0).recipe().recipeId());
+    }
+
+    @Test
+    void equalScoresPreferVanillaRecipesOverAModdedRecipeFromARawDrop() {
+        ResourceKey stick = ResourceKey.item("minecraft:stick", "Stick");
+        ResourceKey oak = ResourceKey.item("minecraft:oak_planks", "Oak Planks");
+        ResourceKey birch = ResourceKey.item("minecraft:birch_planks", "Birch Planks");
+        ResourceKey oakLog = ResourceKey.item("minecraft:oak_log", "Oak Log");
+        ResourceKey birchLog = ResourceKey.item("minecraft:birch_log", "Birch Log");
+        ResourceKey table = ResourceKey.item("minecraft:crafting_table", "Crafting Table");
+        // Dropped by breaking blocks: no recipe makes it, so it is a raw material one step from sticks
+        ResourceKey strand = ResourceKey.item("twilightforest:root_strand", "Root Strand");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("minecraft:oak_planks", table,
+                        List.of(IngredientSlot.of(oakLog, 1)), List.of(OutputSlot.of(oak, 4))))
+                .addRecipe(recipe("minecraft:birch_planks", table,
+                        List.of(IngredientSlot.of(birchLog, 1)), List.of(OutputSlot.of(birch, 4))))
+                .addRecipe(recipe("minecraft:crafting_table", table,
+                        List.of(IngredientSlot.of(oak, 4)), List.of(OutputSlot.of(table, 1))))
+                .addRecipe(recipe("minecraft:stick", table,
+                        List.of(IngredientSlot.tag("minecraft:planks", List.of(oak, birch), BigRational.of(2))),
+                        List.of(OutputSlot.of(stick, 4))))
+                .addRecipe(recipe("twilightforest:stick_from_root", table,
+                        List.of(IngredientSlot.of(strand, 1)), List.of(OutputSlot.of(stick, 1))))
+                .build();
+
+        assertEquals(1, index.recipeSteps(index.findRecipeById("twilightforest:stick_from_root").orElseThrow())
+                .orElseThrow());
+        assertEquals(2, index.recipeSteps(index.findRecipeById("minecraft:stick").orElseThrow()).orElseThrow());
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("minecraft:stick", index.selectRecipe(stick, Set.of(), Map.of(), policy)
+                    .recipe().orElseThrow().recipeId(), policy.name());
+            assertEquals("minecraft:stick", index.rankCandidates(stick, Set.of(), policy)
+                    .get(0).recipe().recipeId(), policy.name());
+        }
+    }
+
+    @Test
+    void oneOfALootRollsManyOutcomesIsALastResort() {
+        ResourceKey diamond = ResourceKey.item("minecraft:diamond", "Diamond");
+        ResourceKey block = ResourceKey.item("minecraft:diamond_block", "Block of Diamond");
+        ResourceKey crystal = ResourceKey.item("test:crystal", "Crystal");
+        ResourceKey sand = ResourceKey.item("minecraft:sand", "Sand");
+        ResourceKey sherd = ResourceKey.item("minecraft:prize_pottery_sherd", "Prize Pottery Sherd");
+        ResourceKey tnt = ResourceKey.item("minecraft:tnt", "TNT");
+        ResourceKey emerald = ResourceKey.item("minecraft:emerald", "Emerald");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                // A viewer lists every outcome of the roll as a sure output: one step from raw sand
+                .addRecipe(recipe("ars_nouveau:alakarkinos/desert_pyramid", null, List.of(IngredientSlot.of(sand, 1)),
+                        List.of(OutputSlot.of(sherd, 1), OutputSlot.of(tnt, 1), OutputSlot.of(diamond, 1),
+                                OutputSlot.of(emerald, 1))))
+                // Unpacking a block scores lower and is further from raw materials, but makes diamonds for sure
+                .addRecipe(recipe("minecraft:diamond", null, List.of(IngredientSlot.of(block, 1)),
+                        List.of(OutputSlot.of(diamond, 9))))
+                .addRecipe(recipe("test:diamond_block", null, List.of(IngredientSlot.of(crystal, 1)),
+                        List.of(OutputSlot.of(block, 1))))
+                .build();
+
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("minecraft:diamond", index.selectRecipe(diamond, Set.of(), Map.of(), policy)
+                    .recipe().orElseThrow().recipeId(), policy.name());
+            assertEquals("minecraft:diamond", index.rankCandidates(diamond, Set.of(), policy)
+                    .get(0).recipe().recipeId(), policy.name());
+        }
+        // The roll is still the only way to its first outcome
+        assertEquals("ars_nouveau:alakarkinos/desert_pyramid", index.selectRecipe(sherd, Set.of(), Map.of(),
+                RecipeTierPolicy.STANDARD).recipe().orElseThrow().recipeId());
+    }
+
+    @Test
+    void drainingATankThatComesBackIsALastResort() {
+        ResourceKey acid = ResourceKey.fluid("test:acid", "Acid");
+        ResourceKey tank = ResourceKey.item("test:creative_tank", "Creative Tank");
+        ResourceKey dust = ResourceKey.item("test:sulfur_dust", "Sulfur Dust");
+        ResourceKey ore = ResourceKey.item("test:sulfur_ore", "Sulfur Ore");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                // The viewer drops the tank's contents: the same tank comes back, and acid appears from nothing
+                .addRecipe(recipe("create:empty_creative_tank_of_acid", null, List.of(IngredientSlot.of(tank, 1)),
+                        List.of(OutputSlot.of(acid, 1000), OutputSlot.of(tank, 1))))
+                // The real way is two steps deeper
+                .addRecipe(recipe("test:acid_from_dust", null, List.of(IngredientSlot.of(dust, 1)),
+                        List.of(OutputSlot.of(acid, 100))))
+                .addRecipe(recipe("test:dust_from_ore", null, List.of(IngredientSlot.of(ore, 1)),
+                        List.of(OutputSlot.of(dust, 2))))
+                .build();
+
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("test:acid_from_dust", index.selectRecipe(acid, Set.of(), Map.of(), policy)
+                    .recipe().orElseThrow().recipeId(), policy.name());
+            assertEquals("test:acid_from_dust", index.rankCandidates(acid, Set.of(), policy)
+                    .get(0).recipe().recipeId(), policy.name());
+        }
+        // Pinned, it is still used
+        assertEquals("create:empty_creative_tank_of_acid", index.selectRecipe(acid, Set.of(),
+                Map.of(acid, "create:empty_creative_tank_of_acid"), RecipeTierPolicy.STANDARD)
+                .recipe().orElseThrow().recipeId());
+    }
+
+    /**
+     * The Iron's Spells alchemist cauldron: melting a scroll makes ink of any rarity from the very same materials
+     * (the viewer drops the scroll's rarity), so it is a last resort next to upgrading the ink one rarity up.
+     */
+    @Test
+    void recipesMakingDifferentThingsFromTheSameMaterialsAreALastResort() {
+        String category = "irons_spellbooks:alchemist_cauldron";
+        ResourceKey scroll = ResourceKey.item("irons_spellbooks:scroll", "Scroll");
+        ResourceKey water = ResourceKey.fluid("minecraft:water", "Water");
+        ResourceKey tank = ResourceKey.item("mekanism:creative_fluid_tank", "Creative Fluid Tank");
+        String[] rarities = {"common", "uncommon", "rare", "epic", "legendary"};
+        String[] scrollIds = {"#b569508a", "#aab60816", "#86b662c2", "#21c26470", "#0d1a5cc2"};
+        String[] upgradeIds = {null, "#7162c2a9", "#32a752c3", "#ecb5f3da", "#33bcc5fd"};
+        ResourceKey[] metals = {null, ResourceKey.item("minecraft:copper_ingot", "Copper Ingot"), IRON,
+                ResourceKey.item("minecraft:gold_ingot", "Gold Ingot"),
+                ResourceKey.item("minecraft:amethyst_shard", "Amethyst Shard")};
+        ResourceKey[] inks = new ResourceKey[rarities.length];
+        RecipeGraphIndex.Builder builder = RecipeGraphIndex.builder();
+        for (int i = 0; i < rarities.length; i++) {
+            inks[i] = ResourceKey.fluid("irons_spellbooks:" + rarities[i] + "_ink", rarities[i] + " Ink");
+            builder.addRecipe(new NormalizedRecipe("jei:" + category + scrollIds[i], category, "Cauldron", null,
+                    List.of(IngredientSlot.of(scroll, 1), IngredientSlot.of(water, 250)),
+                    List.of(OutputSlot.of(inks[i], 250)), ProcessSpec.unknown(), "jei", 10));
+            // The viewer drops the creative tank's contents: ink from nothing
+            builder.addRecipe(new NormalizedRecipe("create:empty_creative_fluid_tank_of_" + rarities[i] + "_ink",
+                    "create:draining", "Draining", null, List.of(IngredientSlot.of(tank, 1)),
+                    List.of(OutputSlot.of(inks[i], 1000), OutputSlot.of(tank, 1)), ProcessSpec.unknown(), "jei", 10));
+        }
+        for (int i = 1; i < rarities.length; i++) {
+            builder.addRecipe(new NormalizedRecipe("jei:" + category + upgradeIds[i], category, "Cauldron", null,
+                    List.of(IngredientSlot.of(metals[i], 1), IngredientSlot.of(inks[i - 1], 1000)),
+                    List.of(OutputSlot.of(inks[i], 250)), ProcessSpec.unknown(), "jei", 10));
+        }
+        RecipeGraphIndex index = builder.build();
+
+        for (int i = 1; i < rarities.length; i++) {
+            for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+                String label = rarities[i] + " " + policy.name();
+                assertEquals("jei:" + category + upgradeIds[i], index.selectRecipe(inks[i], Set.of(), Map.of(),
+                        policy).recipe().orElseThrow().recipeId(), label);
+                assertEquals("jei:" + category + upgradeIds[i], index.rankCandidates(inks[i], Set.of(), policy)
+                        .get(0).recipe().recipeId(), label);
+            }
+            // Pinned, melting a scroll is still used
+            assertEquals("jei:" + category + scrollIds[i], index.selectRecipe(inks[i], Set.of(),
+                    Map.of(inks[i], "jei:" + category + scrollIds[i]), RecipeTierPolicy.STANDARD)
+                    .recipe().orElseThrow().recipeId(), rarities[i]);
+        }
+        // Common ink has no upgrade: melting a scroll still beats draining a creative tank, which makes it from nothing
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("jei:" + category + scrollIds[0], index.selectRecipe(inks[0], Set.of(), Map.of(),
+                    policy).recipe().orElseThrow().recipeId(), policy.name());
+        }
+    }
+
+    /** Crafting drops the pattern, so stairs and a wall from six blocks are not ambiguous materials. */
+    @Test
+    void craftingFromTheSameMaterialsIsNotALastResort() {
+        ResourceKey mossy = ResourceKey.item("minecraft:mossy_cobblestone", "Mossy Cobblestone");
+        ResourceKey stairs = ResourceKey.item("minecraft:mossy_cobblestone_stairs", "Mossy Cobblestone Stairs");
+        ResourceKey wall = ResourceKey.item("minecraft:mossy_cobblestone_wall", "Mossy Cobblestone Wall");
+        ResourceKey plainStairs = ResourceKey.item("minecraft:cobblestone_stairs", "Cobblestone Stairs");
+        ResourceKey moss = ResourceKey.item("minecraft:moss_block", "Moss Block");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("minecraft:mossy_cobblestone_stairs", null, List.of(IngredientSlot.of(mossy, 6)),
+                        List.of(OutputSlot.of(stairs, 4))))
+                .addRecipe(recipe("minecraft:mossy_cobblestone_wall", null, List.of(IngredientSlot.of(mossy, 6)),
+                        List.of(OutputSlot.of(wall, 6))))
+                .addRecipe(new NormalizedRecipe("mekanism:metallurgic_infusing/mossy/cobblestone_stairs",
+                        "mekanism:metallurgic_infusing", "Infuser", null,
+                        List.of(IngredientSlot.of(plainStairs, 1), IngredientSlot.of(moss, 1)),
+                        List.of(OutputSlot.of(stairs, 1)), ProcessSpec.unknown(), "jei", 10))
+                .build();
+
+        assertEquals("minecraft:mossy_cobblestone_stairs", index.selectRecipe(stairs, Set.of(), Map.of(),
+                RecipeTierPolicy.STANDARD).recipe().orElseThrow().recipeId());
+    }
+
+    /**
+     * The sulfuric acid shape: the liquid comes only from condensing the gas back and from draining a creative tank,
+     * so evaporating it is a round trip, however close the drain makes it look. The gas is made by infusing.
+     */
+    @Test
+    void evaporatingALiquidThatOnlyComesFromItsGasIsLeftOut() {
+        ResourceKey gas = ResourceKey.chemical("mekanism:sulfuric_acid", "Sulfuric Acid");
+        ResourceKey liquid = ResourceKey.fluid("mekanism:sulfuric_acid", "Liquid Sulfuric Acid");
+        ResourceKey tank = ResourceKey.item("mekanism:creative_fluid_tank", "Creative Fluid Tank");
+        ResourceKey trioxide = ResourceKey.chemical("mekanism:sulfur_trioxide", "Sulfur Trioxide");
+        ResourceKey dioxide = ResourceKey.chemical("mekanism:sulfur_dioxide", "Sulfur Dioxide");
+        ResourceKey vapor = ResourceKey.chemical("mekanism:water_vapor", "Water Vapor");
+        ResourceKey water = ResourceKey.fluid("minecraft:water", "Water");
+        ResourceKey sulfur = ResourceKey.item("mekanism:dust_sulfur", "Sulfur Dust");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("mekanism:/condensentrating/rotary/sulfuric_acid", null,
+                        List.of(IngredientSlot.of(gas, 1)), List.of(OutputSlot.of(liquid, 1))))
+                .addRecipe(recipe("mekanism:/decondensentrating/rotary/sulfuric_acid", null,
+                        List.of(IngredientSlot.of(liquid, 1)), List.of(OutputSlot.of(gas, 1))))
+                .addRecipe(recipe("create:empty_mekanism_creative_fluid_tank_of_mekanism_sulfuric_acid", null,
+                        List.of(IngredientSlot.of(tank, 1)),
+                        List.of(OutputSlot.of(liquid, 1000), OutputSlot.of(tank, 1))))
+                .addRecipe(recipe("mekanism:chemical_infusing/sulfuric_acid", null,
+                        List.of(IngredientSlot.of(trioxide, 1), IngredientSlot.of(vapor, 1)),
+                        List.of(OutputSlot.of(gas, 1))))
+                .addRecipe(recipe("mekanism:chemical_infusing/sulfur_trioxide", null,
+                        List.of(IngredientSlot.of(dioxide, 1)), List.of(OutputSlot.of(trioxide, 1))))
+                .addRecipe(recipe("mekanism:oxidizing/sulfur_dioxide", null,
+                        List.of(IngredientSlot.of(sulfur, 1)), List.of(OutputSlot.of(dioxide, 100))))
+                // Water is really made, so evaporating it into vapor stays
+                .addRecipe(recipe("minecraft:water_from_ice", null,
+                        List.of(IngredientSlot.of(ResourceKey.item("minecraft:ice", "Ice"), 1)),
+                        List.of(OutputSlot.of(water, 1000))))
+                .addRecipe(recipe("mekanism:/condensentrating/rotary/water_vapor", null,
+                        List.of(IngredientSlot.of(vapor, 1)), List.of(OutputSlot.of(water, 1))))
+                .addRecipe(recipe("mekanism:/decondensentrating/rotary/water_vapor", null,
+                        List.of(IngredientSlot.of(water, 1)), List.of(OutputSlot.of(vapor, 1))))
+                .build();
+
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("mekanism:chemical_infusing/sulfuric_acid", index.selectRecipe(gas, Set.of(), Map.of(),
+                    policy).recipe().orElseThrow().recipeId(), policy.name());
+            List<RecipeCandidate> ranked = index.rankCandidates(gas, Set.of(), policy);
+            assertEquals("mekanism:chemical_infusing/sulfuric_acid", ranked.get(0).recipe().recipeId(), policy.name());
+            assertEquals("mekanism:/decondensentrating/rotary/sulfuric_acid",
+                    ranked.get(ranked.size() - 1).recipe().recipeId(), policy.name());
+            // The gas is really made, so condensing it is how to get the liquid
+            assertEquals("mekanism:/condensentrating/rotary/sulfuric_acid", index.selectRecipe(liquid, Set.of(),
+                    Map.of(), policy).recipe().orElseThrow().recipeId(), policy.name());
+            assertEquals("mekanism:/decondensentrating/rotary/water_vapor", index.selectRecipe(vapor, Set.of(),
+                    Map.of(), policy).recipe().orElseThrow().recipeId(), policy.name());
+        }
+        // Pinned, the round trip is still used
+        assertEquals("mekanism:/decondensentrating/rotary/sulfuric_acid", index.selectRecipe(gas, Set.of(),
+                Map.of(gas, "mekanism:/decondensentrating/rotary/sulfuric_acid"), RecipeTierPolicy.STANDARD)
+                .recipe().orElseThrow().recipeId());
+    }
+
+    /**
+     * Not only phase changes: any cycle that makes no more than it takes is a conversion. Polished gems only come from
+     * gems (1 for 1) and from draining a creative crate, so polishing them back is no way to make gems, for the steps
+     * as for the selection.
+     */
+    @Test
+    void anyCycleThatMakesNoMoreThanItTakesIsAConversion() {
+        ResourceKey gem = ResourceKey.item("test:gem", "Gem");
+        ResourceKey polished = ResourceKey.item("test:polished_gem", "Polished Gem");
+        ResourceKey crate = ResourceKey.item("test:creative_crate", "Creative Crate");
+        ResourceKey ore = ResourceKey.item("test:gem_ore", "Gem Ore");
+        ResourceKey rock = ResourceKey.item("test:rock", "Rock");
+        ResourceKey gravel = ResourceKey.item("test:gravel", "Gravel");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("a:gem_from_polished", null,
+                        List.of(IngredientSlot.of(polished, 1)), List.of(OutputSlot.of(gem, 1))))
+                .addRecipe(recipe("a:polished_gem", null,
+                        List.of(IngredientSlot.of(gem, 1)), List.of(OutputSlot.of(polished, 1))))
+                .addRecipe(recipe("a:empty_creative_crate_of_polished_gem", null, List.of(IngredientSlot.of(crate, 1)),
+                        List.of(OutputSlot.of(polished, 64), OutputSlot.of(crate, 1))))
+                // The real way is a step deeper
+                .addRecipe(recipe("b:gem_from_ore", null,
+                        List.of(IngredientSlot.of(ore, 1)), List.of(OutputSlot.of(gem, 2))))
+                .addRecipe(recipe("b:gem_ore", null,
+                        List.of(IngredientSlot.of(gravel, 1)), List.of(OutputSlot.of(ore, 1))))
+                .addRecipe(recipe("b:gravel", null,
+                        List.of(IngredientSlot.of(rock, 1)), List.of(OutputSlot.of(gravel, 1))))
+                .build();
+
+        assertEquals(3, index.rankSteps(gem).orElseThrow());
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("b:gem_from_ore", index.selectRecipe(gem, Set.of(), Map.of(), policy)
+                    .recipe().orElseThrow().recipeId(), policy.name());
+        }
+        // Polishing the gems really made is how to get polished gems
+        assertEquals("a:polished_gem", index.selectRecipe(polished, Set.of(), Map.of(), RecipeTierPolicy.STANDARD)
+                .recipe().orElseThrow().recipeId());
+    }
+
+    @Test
+    void tagCandidatesPreferVanillaOverAModdedWorldGenBlockThenTheViewersFirst() {
+        ResourceKey oak = ResourceKey.item("minecraft:oak_planks", "Oak Planks");
+        ResourceKey acacia = ResourceKey.item("minecraft:acacia_planks", "Acacia Planks");
+        ResourceKey infested = ResourceKey.item("twilightforest:infested_towerwood", "Infested Towerwood");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("minecraft:oak_planks", null,
+                        List.of(IngredientSlot.of(ResourceKey.item("minecraft:oak_log", "Oak Log"), 1)),
+                        List.of(OutputSlot.of(oak, 4))))
+                .addRecipe(recipe("minecraft:acacia_planks", null,
+                        List.of(IngredientSlot.of(ResourceKey.item("minecraft:acacia_log", "Acacia Log"), 1)),
+                        List.of(OutputSlot.of(acacia, 4))))
+                .build();
+        // Only found in world generation: no recipe makes it, so it is raw and one step shallower than oak
+        IngredientSlot planks = IngredientSlot.tag("minecraft:planks", List.of(oak, acacia, infested), BigRational.of(2));
+
+        // Vanilla first; "acacia" sorts before "oak", but oak is the viewer's first candidate
+        assertEquals(oak, index.selectPreferredCandidate(planks));
+    }
+
+    @Test
     void deduplicatesJeiAndEmiKeepingHigherAccuracyMetadata() {
         ResourceKey iron = ResourceKey.item("minecraft:iron_ingot", "Iron Ingot");
         ResourceKey redstone = ResourceKey.item("minecraft:redstone", "Redstone");
@@ -106,7 +441,7 @@ class RecipeGraphIndexTest {
                 null,
                 List.of(IngredientSlot.of(block, 1)),
                 List.of(OutputSlot.of(ingot, 9)),
-                ProcessSpec.craftingInstant(),
+                ProcessSpec.instant(),
                 "jei",
                 0
         );
@@ -117,7 +452,7 @@ class RecipeGraphIndexTest {
                 null,
                 List.of(IngredientSlot.of(ingot, 9)),
                 List.of(OutputSlot.of(block, 1)),
-                ProcessSpec.craftingInstant(),
+                ProcessSpec.instant(),
                 "jei",
                 0
         );

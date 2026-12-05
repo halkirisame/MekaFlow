@@ -219,7 +219,6 @@ public final class ResourceIconRenderer {
             case PIGMENT -> 0xFFC04060;
             case SLURRY -> 0xFFC88A2B;
             case CHEMICAL -> 0xFF2FA8A8;
-            case ENERGY -> 0xFFFFAA00;
             case CUSTOM -> 0xFF6F6F6F;
         };
     }

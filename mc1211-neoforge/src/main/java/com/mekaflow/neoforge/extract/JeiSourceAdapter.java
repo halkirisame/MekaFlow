@@ -17,6 +17,7 @@ import mezz.jei.api.gui.ingredient.IRecipeSlotView;
 import mezz.jei.api.gui.ingredient.IRecipeSlotsView;
 import mezz.jei.api.ingredients.IIngredientHelper;
 import mezz.jei.api.ingredients.ITypedIngredient;
+import mezz.jei.api.recipe.IFocusFactory;
 import mezz.jei.api.recipe.IFocusGroup;
 import mezz.jei.api.recipe.IRecipeManager;
 import mezz.jei.api.recipe.RecipeIngredientRole;
@@ -31,10 +32,12 @@ import org.slf4j.Logger;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Extracts every recipe known to JEI into the MekaFlow canonical recipe model.
@@ -47,6 +50,8 @@ public final class JeiSourceAdapter {
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int BASE_PRIORITY_SCORE = 10;
+    /** The crafting grid hands back each item's crafting remainder (a water bucket leaves an empty bucket). */
+    private static final String CRAFTING_GRID_CATEGORY = "minecraft:crafting";
     private static final Method SLOT_GET_TAG_KEY = resolveMethod(IRecipeSlotView.class, "getTagKey");
     private static final Method HELPER_GET_AMOUNT =
             resolveMethod(IIngredientHelper.class, "getAmount", Object.class);
@@ -63,11 +68,13 @@ public final class JeiSourceAdapter {
         try {
             IRecipeManager recipeManager = runtime.getRecipeManager();
             IIngredientManager ingredientManager = runtime.getIngredientManager();
-            IFocusGroup emptyFocus = runtime.getJeiHelpers().getFocusFactory().getEmptyFocusGroup();
+            IFocusFactory focusFactory = runtime.getJeiHelpers().getFocusFactory();
+            IFocusGroup emptyFocus = focusFactory.getEmptyFocusGroup();
             List<IRecipeCategory<?>> categories = recipeManager.createRecipeCategoryLookup().get().toList();
             for (IRecipeCategory<?> category : categories) {
                 try {
-                    results.addAll(collectCategory(recipeManager, category, emptyFocus, ingredientManager));
+                    results.addAll(collectCategory(recipeManager, category, focusFactory, emptyFocus,
+                            ingredientManager));
                 } catch (RuntimeException | LinkageError exception) {
                     LOGGER.debug("Skipping JEI category {} after extraction failure",
                             categoryId(category), exception);
@@ -81,6 +88,7 @@ public final class JeiSourceAdapter {
 
     private static <R> List<NormalizedRecipe> collectCategory(IRecipeManager recipeManager,
                                                                IRecipeCategory<R> category,
+                                                               IFocusFactory focusFactory,
                                                                IFocusGroup emptyFocus,
                                                                IIngredientManager ingredientManager) {
         String categoryId = categoryId(category);
@@ -96,44 +104,146 @@ public final class JeiSourceAdapter {
                     continue;
                 }
                 IRecipeSlotsView slotsView = layout.get().getRecipeSlotsView();
-                Extraction extraction = extractSlots(slotsView, ingredientManager);
+                boolean craftingGrid = CRAFTING_GRID_CATEGORY.equals(categoryId);
+                Extraction extraction = extractSlots(slotsView, ingredientManager, craftingGrid, -1, null);
                 if (extraction.outputs().isEmpty()) {
                     continue;
                 }
-                String recipeId = recipeId(category, recipe, categoryId, machineIcon, extraction);
-                Object rawRecipe = recipe instanceof net.minecraft.world.item.crafting.RecipeHolder<?> holder
-                        ? holder.value()
-                        : recipe;
-                RecipeContext context = new RecipeContext(
-                        recipeId,
-                        categoryId,
-                        machineName,
-                        machineIcon,
-                        rawRecipe,
-                        extraction.inputs(),
-                        extraction.outputs()
-                );
-                EnrichedRecipe enriched = ProcessProviderRegistry.enrich(context);
-                if (enriched.outputs().isEmpty()) {
-                    continue;
+                String baseId = recipeId(category, recipe, categoryId, machineIcon, extraction);
+                List<Variant> variants = pairedVariants(recipeManager, category, recipe, slotsView,
+                        ingredientManager, focusFactory, craftingGrid);
+                if (variants.isEmpty()) {
+                    variants = List.of(new Variant(baseId, extraction));
+                } else {
+                    List<Variant> named = new ArrayList<>(variants.size());
+                    for (Variant variant : variants) {
+                        named.add(new Variant(baseId + "#" + variant.id(), variant.extraction()));
+                    }
+                    variants = named;
                 }
-                results.add(new NormalizedRecipe(
-                        recipeId,
-                        categoryId,
-                        machineName,
-                        machineIcon,
-                        enriched.inputs(),
-                        enriched.outputs(),
-                        enriched.processSpec(),
-                        "jei",
-                        BASE_PRIORITY_SCORE + enriched.priorityScoreBonus()
-                ));
+                for (Variant variant : variants) {
+                    NormalizedRecipe normalized = normalize(variant.id(), categoryId, machineName, machineIcon,
+                            recipe, variant.extraction());
+                    if (normalized != null) {
+                        results.add(normalized);
+                    }
+                }
             } catch (RuntimeException | LinkageError exception) {
                 LOGGER.debug("Skipping JEI recipe in {} after extraction failure",
                         categoryId, exception);
             }
         }
         return results;
+    }
+
+    private static NormalizedRecipe normalize(String recipeId,
+                                              String categoryId,
+                                              String machineName,
+                                              ResourceKey machineIcon,
+                                              Object recipe,
+                                              Extraction extraction) {
+        Object rawRecipe = recipe instanceof net.minecraft.world.item.crafting.RecipeHolder<?> holder
+                ? holder.value()
+                : recipe;
+        RecipeContext context = new RecipeContext(
+                recipeId,
+                categoryId,
+                machineName,
+                machineIcon,
+                rawRecipe,
+                extraction.inputs(),
+                extraction.outputs()
+        );
+        EnrichedRecipe enriched = ProcessProviderRegistry.enrich(context);
+        if (enriched.outputs().isEmpty()) {
+            return null;
+        }
+        return new NormalizedRecipe(
+                recipeId,
+                categoryId,
+                machineName,
+                machineIcon,
+                enriched.inputs(),
+                enriched.outputs(),
+                enriched.processSpec(),
+                "jei",
+                BASE_PRIORITY_SCORE + enriched.priorityScoreBonus()
+        );
+    }
+
+    private record Variant(String id, Extraction extraction) {
+    }
+
+    /**
+     * Spec 14 §1: an output slot with several alternatives (tinting, painting) pairs each with an input candidate.
+     * For each alternative JEI lays the recipe out focused on it; the input slots that narrow show its pair.
+     * Returns one extraction per alternative, with the alternative's canonical id as the variant id, or none when
+     * no output slot has several alternatives or when some alternative narrows no input slot (no pairing is
+     * registered with JEI; the caller then keeps the first alternative).
+     */
+    private static <R> List<Variant> pairedVariants(IRecipeManager recipeManager,
+                                                    IRecipeCategory<R> category,
+                                                    R recipe,
+                                                    IRecipeSlotsView unfocused,
+                                                    IIngredientManager ingredientManager,
+                                                    IFocusFactory focusFactory,
+                                                    boolean craftingGrid) {
+        List<IRecipeSlotView> views = unfocused.getSlotViews();
+        int outputIndex = -1;
+        Map<ResourceKey, ITypedIngredient<?>> alternatives = new LinkedHashMap<>();
+        for (int i = 0; i < views.size() && outputIndex < 0; i++) {
+            IRecipeSlotView view = views.get(i);
+            if (view.isEmpty() || view.getRole() != RecipeIngredientRole.OUTPUT) {
+                continue;
+            }
+            Map<ResourceKey, ITypedIngredient<?>> found = new LinkedHashMap<>();
+            for (ITypedIngredient<?> typed : view.getAllIngredients().toList()) {
+                convertTypedIngredient(typed, ingredientManager)
+                        .ifPresent(conversion -> found.putIfAbsent(conversion.key(), typed));
+            }
+            if (found.size() > 1) {
+                outputIndex = i;
+                alternatives = found;
+            }
+        }
+        if (outputIndex < 0) {
+            return List.of();
+        }
+        List<Variant> variants = new ArrayList<>(alternatives.size());
+        for (Map.Entry<ResourceKey, ITypedIngredient<?>> alternative : alternatives.entrySet()) {
+            IFocusGroup focus = focusFactory.createFocusGroup(
+                    List.of(focusFactory.createFocus(RecipeIngredientRole.OUTPUT, alternative.getValue())));
+            Optional<IRecipeLayoutDrawable<R>> layout = recipeManager.createRecipeLayoutDrawable(category, recipe, focus);
+            if (layout.isEmpty()) {
+                return List.of();
+            }
+            IRecipeSlotsView focused = layout.get().getRecipeSlotsView();
+            List<IRecipeSlotView> focusedViews = focused.getSlotViews();
+            if (focusedViews.size() != views.size()) {
+                return List.of();
+            }
+            boolean narrowed = false;
+            for (int i = 0; i < views.size() && !narrowed; i++) {
+                RecipeIngredientRole role = views.get(i).getRole();
+                narrowed = (role == RecipeIngredientRole.INPUT || role == RecipeIngredientRole.CATALYST)
+                        && candidateCount(focusedViews.get(i), ingredientManager)
+                        < candidateCount(views.get(i), ingredientManager);
+            }
+            if (!narrowed) {
+                return List.of();
+            }
+            variants.add(new Variant(alternative.getKey().canonicalId(),
+                    extractSlots(focused, ingredientManager, craftingGrid, outputIndex, alternative.getValue())));
+        }
+        return variants;
+    }
+
+    private static int candidateCount(IRecipeSlotView view, IIngredientManager ingredientManager) {
+        Set<ResourceKey> keys = new HashSet<>();
+        for (ITypedIngredient<?> typed : view.getAllIngredients().toList()) {
+            convertTypedIngredient(typed, ingredientManager).ifPresent(conversion -> keys.add(conversion.key()));
+        }
+        return keys.size();
     }
 
     private static String categoryId(IRecipeCategory<?> category) {
@@ -191,19 +301,29 @@ public final class JeiSourceAdapter {
     }
 
     private static Extraction extractSlots(IRecipeSlotsView slotsView,
-                                           IIngredientManager ingredientManager) {
+                                           IIngredientManager ingredientManager,
+                                           boolean craftingGrid,
+                                           int forcedOutputSlot,
+                                           ITypedIngredient<?> forcedOutput) {
         Map<InputKey, InputAggregate> inputs = new LinkedHashMap<>();
         Map<ResourceKey, OutputAggregate> outputs = new LinkedHashMap<>();
 
-        for (IRecipeSlotView slotView : slotsView.getSlotViews()) {
+        List<IRecipeSlotView> slotViews = slotsView.getSlotViews();
+        for (int index = 0; index < slotViews.size(); index++) {
+            IRecipeSlotView slotView = slotViews.get(index);
             if (slotView.isEmpty()) {
                 continue;
             }
             RecipeIngredientRole role = slotView.getRole();
-            if (role == RecipeIngredientRole.OUTPUT) {
+            if (role == RecipeIngredientRole.OUTPUT && index == forcedOutputSlot && forcedOutput != null) {
+                convertTypedIngredient(forcedOutput, ingredientManager).ifPresent(conversion ->
+                        outputs.computeIfAbsent(conversion.key(), ignored -> new OutputAggregate())
+                                .add(conversion.amount()));
+            } else if (role == RecipeIngredientRole.OUTPUT) {
                 collectOutputs(slotView, ingredientManager, outputs);
             } else if (role == RecipeIngredientRole.INPUT || role == RecipeIngredientRole.CATALYST) {
-                collectInput(slotView, ingredientManager, inputs, role == RecipeIngredientRole.CATALYST);
+                collectInput(slotView, ingredientManager, inputs, role == RecipeIngredientRole.CATALYST,
+                        craftingGrid);
             }
         }
 
@@ -221,8 +341,10 @@ public final class JeiSourceAdapter {
     private static void collectInput(IRecipeSlotView slotView,
                                      IIngredientManager ingredientManager,
                                      Map<InputKey, InputAggregate> inputs,
-                                     boolean catalyst) {
+                                     boolean catalyst,
+                                     boolean craftingGrid) {
         List<ResourceKey> candidates = new ArrayList<>();
+        Map<ResourceKey, IngredientSlot.Remainder> remainders = new LinkedHashMap<>();
         BigRational amount = BigRational.ZERO;
         for (ITypedIngredient<?> typed : slotView.getAllIngredients().toList()) {
             Optional<IngredientKeyMapper.Conversion> conversion =
@@ -233,6 +355,9 @@ public final class JeiSourceAdapter {
             IngredientKeyMapper.Conversion mapped = conversion.get();
             if (!candidates.contains(mapped.key())) {
                 candidates.add(mapped.key());
+                if (craftingGrid && !catalyst && typed.getIngredient() instanceof ItemStack stack) {
+                    craftingRemainder(stack).ifPresent(left -> remainders.put(mapped.key(), left));
+                }
             }
             amount = amount.max(mapped.amount());
         }
@@ -244,23 +369,28 @@ public final class JeiSourceAdapter {
         }
         String tagId = resolveSlotTagId(slotView);
         InputKey key = new InputKey(List.copyOf(candidates), tagId, catalyst);
-        inputs.computeIfAbsent(key, ignored -> new InputAggregate()).add(amount);
+        inputs.computeIfAbsent(key, ignored -> new InputAggregate()).add(amount, remainders);
+    }
+
+    /** JEI does not carry remainders, so the crafting grid's is read from the item itself. */
+    private static Optional<IngredientSlot.Remainder> craftingRemainder(ItemStack stack) {
+        if (stack.isEmpty() || !stack.hasCraftingRemainingItem()) {
+            return Optional.empty();
+        }
+        ItemStack left = stack.getCraftingRemainingItem();
+        if (left.isEmpty()) {
+            return Optional.empty();
+        }
+        return IngredientKeyMapper.fromItemStack(left).map(conversion -> new IngredientSlot.Remainder(
+                conversion.key(), BigRational.of(Math.max(1, left.getCount()))));
     }
 
     private static void collectOutputs(IRecipeSlotView slotView,
                                        IIngredientManager ingredientManager,
                                        Map<ResourceKey, OutputAggregate> outputs) {
-        Optional<ITypedIngredient<?>> displayed = slotView.getDisplayedIngredient();
-        if (displayed.isPresent()) {
-            Optional<IngredientKeyMapper.Conversion> mapped =
-                    convertTypedIngredient(displayed.get(), ingredientManager);
-            if (mapped.isPresent()) {
-                IngredientKeyMapper.Conversion conversion = mapped.get();
-                outputs.computeIfAbsent(conversion.key(), ignored -> new OutputAggregate())
-                        .add(conversion.amount());
-                return;
-            }
-        }
+        // Ingredients inside a single JEI output slot are cycling alternatives, not simultaneous outputs.
+        // Take the first valid one, not the one displayed at this moment: the display cycles with time,
+        // so it would make each extraction differ.
         for (ITypedIngredient<?> typed : slotView.getAllIngredients().toList()) {
             Optional<IngredientKeyMapper.Conversion> mapped =
                     convertTypedIngredient(typed, ingredientManager);
@@ -375,9 +505,11 @@ public final class JeiSourceAdapter {
     private static final class InputAggregate {
 
         private BigRational amount = BigRational.ZERO;
+        private final Map<ResourceKey, IngredientSlot.Remainder> remainders = new LinkedHashMap<>();
 
-        private void add(BigRational value) {
+        private void add(BigRational value, Map<ResourceKey, IngredientSlot.Remainder> slotRemainders) {
             amount = amount.add(value);
+            slotRemainders.forEach(remainders::putIfAbsent);
         }
 
         private IngredientSlot toSlot(InputKey key) {
@@ -387,7 +519,8 @@ public final class JeiSourceAdapter {
                     amount,
                     BigRational.ONE,
                     key.catalyst(),
-                    false
+                    false,
+                    remainders
             );
         }
     }

@@ -19,15 +19,15 @@ public final class VanillaProcessProvider implements ModProcessProvider {
     public static final int PRIORITY = 100;
 
     private static final Map<String, ProcessSpec> SPECS = Map.of(
-            "minecraft:crafting", ProcessSpec.craftingInstant(),
+            "minecraft:crafting", ProcessSpec.instant(),
             "minecraft:smelting", ProcessSpec.simple(
                     BigRational.of(200L), BigRational.ZERO, AccuracyLevel.EXACT),
             "minecraft:blasting", ProcessSpec.simple(
                     BigRational.of(100L), BigRational.ZERO, AccuracyLevel.EXACT),
             "minecraft:smoking", ProcessSpec.simple(
                     BigRational.of(100L), BigRational.ZERO, AccuracyLevel.EXACT),
-            "minecraft:stonecutting", ProcessSpec.craftingInstant(),
-            "minecraft:smithing", ProcessSpec.craftingInstant()
+            "minecraft:stonecutting", ProcessSpec.instant(),
+            "minecraft:smithing", ProcessSpec.instant()
     );
 
     @Override

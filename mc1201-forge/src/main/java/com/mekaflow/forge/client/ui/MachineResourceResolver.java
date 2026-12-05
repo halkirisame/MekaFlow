@@ -10,7 +10,6 @@ import com.mekaflow.core.model.AccuracyLevel;
 import com.mekaflow.core.model.IngredientSlot;
 import com.mekaflow.core.model.MachineTier;
 import com.mekaflow.core.model.NormalizedRecipe;
-import com.mekaflow.core.model.OutputSlot;
 import com.mekaflow.core.model.ResourceKey;
 import com.mekaflow.core.model.ResourceKind;
 import com.mekaflow.core.model.UpgradeType;
@@ -193,6 +192,18 @@ public final class MachineResourceResolver {
 
     public static String upgradeName(UpgradeType upgrade) {
         String id = upgrade.id().toLowerCase(Locale.ROOT);
+        if (id.contains("stardust_speed")) {
+            return trCached("screen.mekaflow.upgrade.stardust_speed");
+        }
+        if (id.contains("hyper_speed")) {
+            return trCached("screen.mekaflow.upgrade.hyper_speed");
+        }
+        if (id.contains("empowered_speed")) {
+            return trCached("screen.mekaflow.upgrade.empowered_speed");
+        }
+        if (id.contains("empowered_energy")) {
+            return trCached("screen.mekaflow.upgrade.empowered_energy");
+        }
         if (id.contains("speed")) {
             return trCached("screen.mekaflow.upgrade.speed");
         }
@@ -238,15 +249,15 @@ public final class MachineResourceResolver {
         if (shown == 0) {
             return recipe.recipeId();
         }
-        OutputSlot matchedOut = null;
-        if (target != null) {
-            matchedOut = recipe.findOutput(target).orElse(null);
+        // A resource can sit in several output slots (EMI keeps one per chance); show the sum the solver uses
+        ResourceKey shownOut = null;
+        if (target != null && recipe.expectedOutputOf(target).isPositive()) {
+            shownOut = target;
+        } else if (!recipe.outputs().isEmpty()) {
+            shownOut = recipe.outputs().get(0).resource();
         }
-        if (matchedOut == null && !recipe.outputs().isEmpty()) {
-            matchedOut = recipe.outputs().get(0);
-        }
-        if (matchedOut != null) {
-            sb.append(" \u2192 ").append(formatAmount(matchedOut.resource(), matchedOut.expectedAmountPerCraft()));
+        if (shownOut != null) {
+            sb.append(" \u2192 ").append(formatAmount(shownOut, recipe.expectedOutputOf(shownOut)));
         }
         return sb.toString();
     }

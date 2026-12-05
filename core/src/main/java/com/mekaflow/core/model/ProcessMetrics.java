@@ -24,13 +24,17 @@ public record ProcessMetrics(
         Objects.requireNonNull(secondaryInputMultiplier, "secondaryInputMultiplier");
     }
 
-    public static ProcessMetrics instant(BigRational fePerOperation) {
+    /**
+     * An instant process ({@link ProcessSpec#instant()}): no time, no energy, one operation at a time.
+     * Operations per tick is zero, as no time bounds them, so throughput needs no machine for it.
+     */
+    public static ProcessMetrics instant() {
         return new ProcessMetrics(
+                BigRational.ZERO,
                 BigRational.ONE,
-                BigRational.ONE,
-                BigRational.ONE,
-                fePerOperation,
-                fePerOperation,
+                BigRational.ZERO,
+                BigRational.ZERO,
+                BigRational.ZERO,
                 BigRational.ONE
         );
     }

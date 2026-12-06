@@ -78,4 +78,43 @@ public record NormalizedRecipe(
         Collections.sort(outs);
         return categoryId + "|in:" + inputsKey() + "|out:" + String.join(";", outs);
     }
+
+    /**
+     * Coarser IO signature ignoring output chances and input remainders, used only to merge the same
+     * recipe reported by two different source adapters (e.g. JEI without chance/remainder vs EMI with them).
+     */
+    public String crossAdapterIoSignature() {
+        List<String> ins = new ArrayList<>(inputs.size());
+        for (IngredientSlot slot : inputs) {
+            List<String> cands = new ArrayList<>(slot.candidates().size());
+            for (ResourceKey c : slot.candidates()) {
+                cands.add(c.canonicalId());
+            }
+            Collections.sort(cands);
+            ins.add(String.join(",", cands) + '*' + slot.amount().toExactString() + (slot.catalyst() ? ":C" : ""));
+        }
+        Collections.sort(ins);
+        List<String> outs = new ArrayList<>(outputs.size());
+        for (OutputSlot slot : outputs) {
+            outs.add(slot.resource().canonicalId() + '*' + slot.amount().toExactString());
+        }
+        Collections.sort(outs);
+        return categoryId + "|in:" + String.join(";", ins) + "|out:" + String.join(";", outs);
+    }
+
+    public NormalizedRecipe withRecipeId(String newRecipeId) {
+        if (Objects.equals(this.recipeId, newRecipeId)) {
+            return this;
+        }
+        return new NormalizedRecipe(newRecipeId, categoryId, machineDisplayName, machineIconKey,
+                inputs, outputs, processSpec, sourceAdapter, priorityScore);
+    }
+
+    public NormalizedRecipe withMachineIconKey(ResourceKey newMachineIconKey) {
+        if (Objects.equals(this.machineIconKey, newMachineIconKey)) {
+            return this;
+        }
+        return new NormalizedRecipe(recipeId, categoryId, machineDisplayName, newMachineIconKey,
+                inputs, outputs, processSpec, sourceAdapter, priorityScore);
+    }
 }

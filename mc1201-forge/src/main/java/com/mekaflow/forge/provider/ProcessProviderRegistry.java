@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
@@ -24,7 +23,9 @@ import java.util.stream.Collectors;
 public final class ProcessProviderRegistry {
 
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final CopyOnWriteArrayList<ModProcessProvider> PROVIDERS = new CopyOnWriteArrayList<>();
+    private static final Object PROVIDERS_LOCK = new Object();
+    private static final List<ModProcessProvider> PROVIDERS = new ArrayList<>();
+    private static volatile List<ModProcessProvider> orderedProviders = List.of();
     private static final AtomicBoolean INITIALIZED = new AtomicBoolean(false);
 
     private ProcessProviderRegistry() {
@@ -49,9 +50,10 @@ public final class ProcessProviderRegistry {
                 "com.mekaflow.forge.provider.Ae2ProcessProvider");
         registerOptionalProvider(ModIntegrations.ASTRAL_MEKANISM,
                 "com.mekaflow.forge.provider.AmeProcessProvider");
+        List<ModProcessProvider> registered = orderedProviders;
         LOGGER.info("Registered {} Stage B process provider(s): {}",
-                PROVIDERS.size(),
-                PROVIDERS.stream()
+                registered.size(),
+                registered.stream()
                         .map(provider -> provider.providerId() + "@" + provider.priority())
                         .collect(Collectors.joining(", ")));
     }
@@ -86,8 +88,16 @@ public final class ProcessProviderRegistry {
     public static void register(ModProcessProvider provider) {
         Objects.requireNonNull(provider, "provider");
         Objects.requireNonNull(provider.providerId(), "providerId");
-        PROVIDERS.removeIf(existing -> existing.providerId().equals(provider.providerId()));
-        PROVIDERS.add(provider);
+        synchronized (PROVIDERS_LOCK) {
+            PROVIDERS.removeIf(existing -> existing.providerId().equals(provider.providerId()));
+            PROVIDERS.add(provider);
+            List<ModProcessProvider> sorted = new ArrayList<>(PROVIDERS);
+            sorted.sort(Comparator
+                    .comparingInt(ModProcessProvider::priority)
+                    .reversed()
+                    .thenComparing(ModProcessProvider::providerId));
+            orderedProviders = List.copyOf(sorted);
+        }
     }
 
     /**
@@ -95,7 +105,7 @@ public final class ProcessProviderRegistry {
      */
     public static EnrichedRecipe enrich(RecipeContext context) {
         Objects.requireNonNull(context, "context");
-        if (isAppearanceOnly(context.rawRecipe())) {
+        if (isAppearanceOnly(context)) {
             return EnrichedRecipe.dropped(context);
         }
         for (ModProcessProvider provider : orderedProviders()) {
@@ -122,23 +132,28 @@ public final class ProcessProviderRegistry {
      * base armor, but viewers show it as "any trimmable armor → one armor", which the index would
      * read as a shortcut to that armor.
      */
-    static boolean isAppearanceOnly(Object rawRecipe) {
-        return rawRecipe instanceof net.minecraft.world.item.crafting.SmithingTrimRecipe;
+    static boolean isAppearanceOnly(RecipeContext context) {
+        if (context == null) {
+            return false;
+        }
+        Object rawRecipe = context.rawRecipe();
+        if (rawRecipe instanceof net.minecraft.world.item.crafting.SmithingTrimRecipe) {
+            return true;
+        }
+        return rawRecipe == null
+                && "minecraft:smithing".equals(context.categoryId())
+                && context.recipeId() != null
+                && context.recipeId().toLowerCase(java.util.Locale.ROOT).contains("smithing_trim");
     }
 
     /**
      * Immutable snapshot of the registered providers, ordered by descending priority.
      */
     public static List<ModProcessProvider> providers() {
-        return List.copyOf(orderedProviders());
+        return orderedProviders;
     }
 
     private static List<ModProcessProvider> orderedProviders() {
-        List<ModProcessProvider> ordered = new ArrayList<>(PROVIDERS);
-        ordered.sort(Comparator
-                .comparingInt(ModProcessProvider::priority)
-                .reversed()
-                .thenComparing(ModProcessProvider::providerId));
-        return ordered;
+        return orderedProviders;
     }
 }

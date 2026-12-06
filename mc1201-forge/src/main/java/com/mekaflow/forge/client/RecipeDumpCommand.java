@@ -4,6 +4,8 @@ import com.mekaflow.core.export.RecipeDumpCodec;
 import com.mekaflow.core.index.RecipeGraphIndex;
 import com.mekaflow.core.model.NormalizedRecipe;
 import com.mekaflow.forge.MekaFlowForge;
+import com.mekaflow.forge.ModIntegrations;
+import com.mekaflow.forge.extract.JeiSourceAdapter;
 import com.mekaflow.forge.extract.UnifiedRecipeCollector;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.logging.LogUtils;
@@ -41,12 +43,54 @@ public final class RecipeDumpCommand {
     private static void onRegisterClientCommands(RegisterClientCommandsEvent event) {
         CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
         dispatcher.register(Commands.literal(MekaFlowForge.MOD_ID)
-                .then(Commands.literal("dump").executes(context -> dump())));
+                .then(Commands.literal("dump").executes(context -> dump()))
+                .then(Commands.literal("reload").executes(context -> reload()))
+                .then(Commands.literal("status").executes(context -> status())));
+    }
+
+    private static int reload() {
+        if (ModIntegrations.isLoaded(ModIntegrations.JEI) && JeiSourceAdapter.isDeferredLoading()) {
+            tell(Component.translatable("command.mekaflow.reload.deferred"));
+            return 0;
+        }
+        UnifiedRecipeCollector.triggerRebuildAsync();
+        tell(Component.translatable("command.mekaflow.reload.started"));
+        return 1;
+    }
+
+    private static int status() {
+        RecipeGraphIndex index = MekaFlowForge.liveIndex();
+        int recipes = index == null ? 0 : index.recipeCount();
+        int resources = index == null ? 0 : index.resourceCount();
+        String stateLabel = UnifiedRecipeCollector.isBuilding()
+                ? UnifiedRecipeCollector.BuildState.BUILDING.name()
+                : UnifiedRecipeCollector.state().name();
+        tell(Component.translatable("command.mekaflow.status.summary", stateLabel, recipes, resources));
+        UnifiedRecipeCollector.BuildStats stats = UnifiedRecipeCollector.lastBuildStats();
+        if (stats != null) {
+            tell(Component.translatable("command.mekaflow.status.timing",
+                    stats.snapshotMs(), stats.indexBuildMs(),
+                    stats.skippedCategories(), stats.skippedRecipes()));
+        }
+        if (ModIntegrations.isLoaded(ModIntegrations.JEI)) {
+            long current = JeiSourceAdapter.countRecipes();
+            long collected = JeiSourceAdapter.lastCollectedRawCount();
+            Component deferred = JeiSourceAdapter.isDeferredLoading()
+                    ? Component.translatable("command.mekaflow.status.jei_deferred")
+                    : Component.empty();
+            tell(Component.translatable("command.mekaflow.status.jei",
+                    current >= 0L ? String.valueOf(current) : "?",
+                    collected >= 0L ? String.valueOf(collected) : "-",
+                    deferred));
+        }
+        return 1;
     }
 
     private static int dump() {
         RecipeGraphIndex index = MekaFlowForge.liveIndex();
-        if (index == null || UnifiedRecipeCollector.state() != UnifiedRecipeCollector.BuildState.READY) {
+        if (index == null
+                || UnifiedRecipeCollector.isBuilding()
+                || UnifiedRecipeCollector.state() != UnifiedRecipeCollector.BuildState.READY) {
             tell(Component.translatable("command.mekaflow.dump.not_ready"));
             return 0;
         }
@@ -60,18 +104,28 @@ public final class RecipeDumpCommand {
     }
 
     private static void write(List<NormalizedRecipe> recipes, Path target) {
+        Path temp = null;
         try {
             Files.createDirectories(target.getParent());
-            Path temp = target.resolveSibling(target.getFileName() + ".tmp");
+            temp = Files.createTempFile(target.getParent(), "recipe_dump_", ".tmp");
             try (Writer out = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
                 RecipeDumpCodec.write(recipes, out);
             }
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            temp = null;
             LOGGER.info("MekaFlow recipe dump: {} recipe(s) written to {}", recipes.size(), target);
             tellLater(Component.translatable("command.mekaflow.dump.done", recipes.size(), target.toString()));
         } catch (IOException | RuntimeException exception) {
             LOGGER.error("MekaFlow recipe dump failed", exception);
             tellLater(Component.translatable("command.mekaflow.dump.failed", String.valueOf(exception.getMessage())));
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup of failed temp dump
+                }
+            }
         }
     }
 

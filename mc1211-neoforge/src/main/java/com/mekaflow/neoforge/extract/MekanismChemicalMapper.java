@@ -71,7 +71,7 @@ public final class MekanismChemicalMapper {
             return Optional.empty();
         }
         ResourceLocation id = MekanismAPI.CHEMICAL_REGISTRY.getKey(chemical);
-        if (id == null || chemical.getIcon() == null) {
+        if (id == null) {
             return Optional.empty();
         }
         String displayName = chemical.getTextComponent().getString();

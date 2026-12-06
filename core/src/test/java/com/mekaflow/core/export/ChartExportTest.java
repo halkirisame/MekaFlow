@@ -112,4 +112,35 @@ class ChartExportTest {
         // Files written before the tier policy existed open with the standard policy
         assertEquals(RecipeTierPolicy.STANDARD, imported.config().recipeTierPolicy());
     }
+
+    @Test
+    void importNormalizesCrossVersionChemicalsAndBuildsSnapshotFallback() {
+        ResourceKey gasH2 = ResourceKey.gas("mekanism:hydrogen", "Hydrogen");
+        ResourceKey water = ResourceKey.fluid("minecraft:water", "Water");
+        RecipeGraphIndex v1201Index = RecipeGraphIndex.builder()
+                .addRecipe(new NormalizedRecipe("mekanism:sep/water", "mekanism:separator", "Separator", null,
+                        List.of(IngredientSlot.of(water, 2)), List.of(OutputSlot.of(gasH2, 2)),
+                        ProcessSpec.simple(BigRational.ONE, BigRational.of(10), AccuracyLevel.EXACT), "mekanism", 10))
+                .build();
+        FlowGraph exported = new FlowGraphSolver(v1201Index)
+                .solve(ChartConfig.builder(gasH2).targetQuantity(10).build());
+        String json = ChartJsonCodec.exportToJson(exported, null);
+
+        // Import into a 1.21.1-style index that has mek_chemical:mekanism:hydrogen but lacks the recipe
+        ResourceKey chemH2 = ResourceKey.chemical("mekanism:hydrogen", "Hydrogen");
+        ResourceKey other = ResourceKey.item("test:other", "Other");
+        RecipeGraphIndex v1211Index = RecipeGraphIndex.builder()
+                .addRecipe(new NormalizedRecipe("test:use_h2", "test:cat", "Cat", null,
+                        List.of(IngredientSlot.of(chemH2, 1)), List.of(OutputSlot.of(other, 1)),
+                        ProcessSpec.unknown(), "jei", 10))
+                .build();
+
+        ChartJsonCodec.ImportedChart imported = ChartJsonCodec.importFromJson(json, v1211Index);
+        assertEquals(chemH2, imported.config().rootResource());
+        assertTrue(imported.requiresSnapshotFallback());
+        org.junit.jupiter.api.Assertions.assertNotNull(imported.snapshotGraph());
+        assertEquals(2, imported.snapshotGraph().nodes().size());
+        assertEquals(1, imported.snapshotGraph().edges().size());
+        assertEquals(BigRational.of(10), imported.snapshotGraph().summary().netRawMaterials().get(water));
+    }
 }

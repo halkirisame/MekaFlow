@@ -40,24 +40,6 @@ public final class ChartViewport {
         this.offsetY = finite(offsetY);
     }
 
-    public void setOffsetX(double offsetX) {
-        this.offsetX = finite(offsetX);
-    }
-
-    public void setOffsetY(double offsetY) {
-        this.offsetY = finite(offsetY);
-    }
-
-    public void setZoom(double zoom) {
-        this.zoom = clampZoom(zoom);
-    }
-
-    public void reset() {
-        offsetX = 0.0d;
-        offsetY = 0.0d;
-        zoom = 1.0d;
-    }
-
     public double screenToWorldX(double screenX) {
         return (screenX - offsetX) / zoom;
     }
@@ -128,17 +110,6 @@ public final class ChartViewport {
         }
         offsetX = viewWidth / 2.0d - node.centerX() * zoom;
         offsetY = viewHeight / 2.0d - node.centerY() * zoom;
-    }
-
-    /**
-     * World-space visibility test used by the canvas renderer for viewport culling.
-     */
-    public boolean intersects(double worldMinX, double worldMinY, double worldMaxX, double worldMaxY,
-                              double clipMinX, double clipMinY, double clipMaxX, double clipMaxY) {
-        return worldMaxX >= clipMinX
-                && worldMaxY >= clipMinY
-                && worldMinX <= clipMaxX
-                && worldMinY <= clipMaxY;
     }
 
     private static double clampZoom(double value) {

@@ -24,6 +24,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.Items;
@@ -143,7 +144,7 @@ public class FlowChartScreen extends Screen {
     private String hoveredNodeId;
     private boolean hoveredMachineIcon;
     @Nullable
-    private Runnable exportHandler;
+    private ChartCanvasRenderer.MinimapRect frameMinimapRect;
 
     // Cached node tooltip
     @Nullable
@@ -151,6 +152,8 @@ public class FlowChartScreen extends Screen {
     @Nullable
     private String cachedTooltipNodeId;
     private boolean cachedTooltipMachine;
+    @Nullable
+    private Language cachedTooltipLanguage;
     @Nullable
     private List<Component> cachedTooltipLines;
 
@@ -200,10 +203,6 @@ public class FlowChartScreen extends Screen {
     @Nullable
     public String hoveredNodeId() {
         return hoveredNodeId;
-    }
-
-    public void setExportHandler(@Nullable Runnable handler) {
-        this.exportHandler = handler;
     }
 
     @Override
@@ -563,6 +562,14 @@ public class FlowChartScreen extends Screen {
         if (session.consumeFitPending()) {
             fitToChart();
         }
+        ChartLayout layout = session.layout();
+        frameMinimapRect = layout == null ? null : ChartCanvasRenderer.computeMinimapRect(
+                layout, viewport(), canvasX(), canvasY(), canvasWidth(), canvasHeight(),
+                inspector.overlayWidthFor(width));
+        if (layout != null) {
+            layoutMachineStrip(frameMinimapRect);
+        }
+
         boolean modalBlocksCanvas = summaryModal.isOpen() || activeDropdown != null;
         if (!modalBlocksCanvas) {
             updateHoveredNode(mouseX, mouseY);
@@ -578,12 +585,9 @@ public class FlowChartScreen extends Screen {
         // layer that can sit over item icons is lifted above them (see Z_* constants).
         graphics.pose().pushPose();
         graphics.pose().translate(0.0f, 0.0f, Z_PANELS);
-        ChartLayout layout = session.layout();
         if (layout != null) {
             ChartCanvasRenderer.renderMinimap(graphics, session.graph(), layout, viewport(),
-                    canvasX(), canvasY(), canvasWidth(), canvasHeight(),
-                    inspector.overlayWidthFor(width));
-            layoutMachineStrip();
+                    frameMinimapRect, canvasWidth(), canvasHeight());
             machineStrip.render(graphics, font, modalBlocksCanvas ? -1 : mouseX, modalBlocksCanvas ? -1 : mouseY);
         }
 
@@ -714,7 +718,7 @@ public class FlowChartScreen extends Screen {
 
     private void renderIndexHint(GuiGraphics graphics, int x, int y, int canvasWidth) {
         String hint = null;
-        if (UnifiedRecipeCollector.state() == UnifiedRecipeCollector.BuildState.BUILDING) {
+        if (UnifiedRecipeCollector.isBuilding()) {
             hint = tr("screen.mekaflow.hint.building");
         } else if (UnifiedRecipeCollector.recipeCount() == 0) {
             hint = tr("screen.mekaflow.hint.no_recipes");
@@ -811,7 +815,7 @@ public class FlowChartScreen extends Screen {
             graphics.renderComponentTooltip(font, recipeTooltip, mouseX, mouseY);
             return;
         }
-        if (isOverMachineStrip(mouseX, mouseY)) {
+        if (session.layout() != null && machineStrip.isOver(mouseX, mouseY)) {
             List<Component> stripTooltip = machineStrip.tooltipAt(mouseX, mouseY);
             if (stripTooltip != null) {
                 graphics.renderComponentTooltip(font, stripTooltip, mouseX, mouseY);
@@ -820,13 +824,16 @@ public class FlowChartScreen extends Screen {
         }
         if (hoveredNodeId != null && isInCanvas(mouseX, mouseY) && session.graph() != null) {
             FlowGraph graph = session.graph();
+            Language language = Language.getInstance();
             if (graph != cachedTooltipGraph
                     || !Objects.equals(hoveredNodeId, cachedTooltipNodeId)
-                    || hoveredMachineIcon != cachedTooltipMachine) {
+                    || hoveredMachineIcon != cachedTooltipMachine
+                    || language != cachedTooltipLanguage) {
                 FlowNode node = graph.nodes().get(hoveredNodeId);
                 cachedTooltipGraph = graph;
                 cachedTooltipNodeId = hoveredNodeId;
                 cachedTooltipMachine = hoveredMachineIcon;
+                cachedTooltipLanguage = language;
                 cachedTooltipLines = node == null ? null : buildTooltipFor(node, hoveredMachineIcon);
             }
             if (cachedTooltipLines != null) {
@@ -972,6 +979,7 @@ public class FlowChartScreen extends Screen {
         // 3. Materials toolbar button
         if (button == 0 && inside(mouseX, mouseY, summaryBtnX, summaryBtnY, summaryBtnW, summaryBtnH)) {
             playClickSound();
+            inspector.clearFocus();
             setFocused(null);
             summaryModal.toggle();
             return true;
@@ -1061,8 +1069,9 @@ public class FlowChartScreen extends Screen {
                         return true;
                     }
                 }
-                playClickSound();
-                session.toggleStopResource(node.primaryResource());
+                if (session.toggleStopNode(node)) {
+                    playClickSound();
+                }
                 return true;
             }
         }
@@ -1398,14 +1407,18 @@ public class FlowChartScreen extends Screen {
     }
 
     /** Fits the machine strip into the canvas, left of the minimap frame (3px) when there is one. */
-    private void layoutMachineStrip() {
-        ChartCanvasRenderer.MinimapRect rect = ChartCanvasRenderer.computeMinimapRect(
-                session.layout(), viewport(), canvasX(), canvasY(), canvasWidth(), canvasHeight(),
-                inspector.overlayWidthFor(width));
+    private void layoutMachineStrip(@Nullable ChartCanvasRenderer.MinimapRect rect) {
         int rightLimit = rect != null
                 ? rect.x() - 3
                 : canvasX() + canvasWidth() - inspector.overlayWidthFor(width);
         machineStrip.layout(canvasX(), canvasY(), canvasWidth(), canvasHeight(), rightLimit);
+    }
+
+    private void layoutMachineStrip() {
+        ChartCanvasRenderer.MinimapRect rect = ChartCanvasRenderer.computeMinimapRect(
+                session.layout(), viewport(), canvasX(), canvasY(), canvasWidth(), canvasHeight(),
+                inspector.overlayWidthFor(width));
+        layoutMachineStrip(rect);
     }
 
     private boolean isOverMachineStrip(double mouseX, double mouseY) {
@@ -1441,8 +1454,9 @@ public class FlowChartScreen extends Screen {
     }
 
     private void updateHoveredNode(int mouseX, int mouseY) {
-        if (inspector.isOver(mouseX, mouseY) || !isInCanvas(mouseX, mouseY)
-                || isOverMinimap(mouseX, mouseY) || isOverMachineStrip(mouseX, mouseY)) {
+        boolean overMinimap = frameMinimapRect != null && frameMinimapRect.contains(mouseX, mouseY);
+        boolean overStrip = session.layout() != null && machineStrip.isOver(mouseX, mouseY);
+        if (inspector.isOver(mouseX, mouseY) || !isInCanvas(mouseX, mouseY) || overMinimap || overStrip) {
             hoveredNodeId = null;
             hoveredMachineIcon = false;
             return;
@@ -1527,6 +1541,7 @@ public class FlowChartScreen extends Screen {
     private void onChartNavigated() {
         if (targetBox != null) {
             targetBox.setValue(session.targetQuantity().toExactString());
+            targetBox.setTextColor(TEXT_VALID);
         }
         inspector.onGraphChanged();
         syncPresetIndexFromConfig();
@@ -1726,6 +1741,7 @@ public class FlowChartScreen extends Screen {
             return;
         }
         targetBox.setValue(session.targetQuantity().toExactString());
+        targetBox.setTextColor(TEXT_VALID);
         searchBox.setValue(session.searchQuery());
         inspector.onGraphChanged();
         syncPresetIndexFromConfig();
@@ -1759,11 +1775,6 @@ public class FlowChartScreen extends Screen {
     }
 
     protected void onExportRequested() {
-        Runnable handler = exportHandler;
-        if (handler != null) {
-            handler.run();
-            return;
-        }
         exportController.exportJson(session.graph(), session.layout(), Screen.hasShiftDown());
     }
 

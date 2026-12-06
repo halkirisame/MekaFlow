@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Spec 14: one way each to say instant, formula name, and not consumed. */
+/** Verifies single canonical representations for instant processes, formula names, and catalysts. */
 class RecipeModelRepresentationsTest {
 
     private static final ResourceKey PLANKS = ResourceKey.item("minecraft:oak_planks", "Oak Planks");

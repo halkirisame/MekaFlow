@@ -42,11 +42,56 @@ public final class EmiSourceAdapter {
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int BASE_PRIORITY_SCORE = 20;
+    private static volatile int lastCollectedRawCount = -1;
 
     private EmiSourceAdapter() {
     }
 
+    public static void resetCollectedCount() {
+        lastCollectedRawCount = -1;
+    }
+
+    public static boolean isIndexStale() {
+        int previous = lastCollectedRawCount;
+        if (previous < 0) {
+            return false;
+        }
+        int current = countRecipes();
+        return current >= 0 && current != previous;
+    }
+
+    private static int countRecipes() {
+        try {
+            EmiRecipeManager manager = EmiApi.getRecipeManager();
+            if (manager == null) {
+                return -1;
+            }
+            List<EmiRecipeCategory> categories = manager.getCategories();
+            if (categories == null) {
+                return -1;
+            }
+            int total = 0;
+            for (EmiRecipeCategory category : categories) {
+                List<EmiRecipe> recipes = manager.getRecipes(category);
+                if (recipes != null) {
+                    total += recipes.size();
+                }
+            }
+            return total;
+        } catch (RuntimeException | LinkageError exception) {
+            return -1;
+        }
+    }
+
     public static List<NormalizedRecipe> collect() {
+        return collectInto(new int[2]);
+    }
+
+    /**
+     * Collects EMI recipes while accumulating skipped category and recipe counts into
+     * {@code skippedCounts} ({@code [0] = skippedCategories}, {@code [1] = skippedRecipes}).
+     */
+    static List<NormalizedRecipe> collectInto(int[] skippedCounts) {
         EmiRecipeManager manager;
         List<EmiRecipeCategory> categories;
         try {
@@ -64,18 +109,26 @@ public final class EmiSourceAdapter {
         }
 
         List<NormalizedRecipe> results = new ArrayList<>();
+        int rawTotal = 0;
         for (EmiRecipeCategory category : categories) {
             try {
-                results.addAll(collectCategory(manager, category));
+                List<EmiRecipe> raw = manager.getRecipes(category);
+                if (raw != null) {
+                    rawTotal += raw.size();
+                }
+                results.addAll(collectCategory(manager, category, skippedCounts));
             } catch (RuntimeException | LinkageError exception) {
+                skippedCounts[0]++;
                 LOGGER.debug("Skipping EMI category after extraction failure", exception);
             }
         }
+        lastCollectedRawCount = rawTotal;
         return results;
     }
 
     private static List<NormalizedRecipe> collectCategory(EmiRecipeManager manager,
-                                                           EmiRecipeCategory category) {
+                                                           EmiRecipeCategory category,
+                                                           int[] skippedCounts) {
         String categoryId = categoryId(category);
         String machineName = machineName(category, categoryId);
         ResourceKey machineIcon = resolveMachineIcon(manager, category, categoryId, machineName);
@@ -127,6 +180,7 @@ public final class EmiSourceAdapter {
                         BASE_PRIORITY_SCORE + enriched.priorityScoreBonus()
                 ));
             } catch (RuntimeException | LinkageError exception) {
+                skippedCounts[1]++;
                 LOGGER.debug("Skipping EMI recipe in {} after extraction failure",
                         categoryId, exception);
             }
@@ -154,16 +208,19 @@ public final class EmiSourceAdapter {
         try {
             List<EmiIngredient> workstations = manager.getWorkstations(category);
             if (workstations != null) {
+                List<ResourceKey> candidates = new ArrayList<>();
                 for (EmiIngredient workstation : workstations) {
                     if (workstation == null || workstation.isEmpty()) {
                         continue;
                     }
                     for (EmiStack stack : workstation.getEmiStacks()) {
-                        Optional<IngredientKeyMapper.Conversion> conversion = convertEmiStack(stack);
-                        if (conversion.isPresent()) {
-                            return conversion.get().key();
-                        }
+                        convertEmiStack(stack).ifPresent(c -> candidates.add(c.key()));
                     }
+                }
+                ResourceKey preferred = com.mekaflow.core.index.RecipeGraphIndex
+                        .selectPreferredMachineIcon(categoryId, candidates);
+                if (preferred != null) {
+                    return preferred;
                 }
             }
         } catch (RuntimeException | LinkageError exception) {
@@ -238,13 +295,17 @@ public final class EmiSourceAdapter {
         if (stacks == null || stacks.isEmpty()) {
             return;
         }
+        BigRational amount = positiveAmount(ingredient.getAmount());
+        BigRational rawChance = clampInputChance(ingredient.getChance());
+        boolean effectiveCatalyst = catalyst || rawChance.isZero();
+        BigRational effectiveChance = effectiveCatalyst ? BigRational.ONE : rawChance;
         List<ResourceKey> candidates = new ArrayList<>();
         Map<ResourceKey, IngredientSlot.Remainder> remainders = new LinkedHashMap<>();
         for (EmiStack stack : stacks) {
             Optional<IngredientKeyMapper.Conversion> conversion = convertEmiStack(stack);
             if (conversion.isPresent() && !candidates.contains(conversion.get().key())) {
                 candidates.add(conversion.get().key());
-                if (!catalyst) {
+                if (!effectiveCatalyst) {
                     remainderOf(stack).ifPresent(left -> remainders.put(conversion.get().key(), left));
                 }
             }
@@ -252,10 +313,8 @@ public final class EmiSourceAdapter {
         if (candidates.isEmpty()) {
             return;
         }
-        BigRational amount = positiveAmount(ingredient.getAmount());
-        BigRational chance = clampInputChance(ingredient.getChance());
         String tagId = TagIngredientAccess.tagId(ingredient);
-        InputKey key = new InputKey(List.copyOf(candidates), tagId, catalyst, chance);
+        InputKey key = new InputKey(List.copyOf(candidates), tagId, effectiveCatalyst, effectiveChance);
         inputs.computeIfAbsent(key, ignored -> new InputAggregate()).add(amount, remainders);
     }
 

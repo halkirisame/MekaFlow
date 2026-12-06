@@ -20,6 +20,7 @@ import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,9 +87,11 @@ public final class RecipeDumpCodec {
         if (schema != SCHEMA_VERSION) {
             throw new IllegalArgumentException("Unsupported recipe dump schema: " + schema);
         }
-        Map<String, String> names = new TreeMap<>();
+        Map<String, String> names = new HashMap<>();
         for (Map.Entry<String, JsonElement> e : header.getAsJsonObject("names").entrySet()) {
-            names.put(e.getKey(), e.getValue().getAsString());
+            if (!e.getValue().isJsonNull()) {
+                names.put(e.getKey(), e.getValue().getAsString());
+            }
         }
         List<NormalizedRecipe> recipes = new ArrayList<>();
         String line;
@@ -99,7 +102,8 @@ public final class RecipeDumpCodec {
         }
         int expected = header.get("recipes").getAsInt();
         if (recipes.size() != expected) {
-            throw new IllegalArgumentException("Recipe dump is truncated: " + recipes.size() + " of " + expected);
+            String reason = recipes.size() < expected ? "truncated" : "longer than declared";
+            throw new IllegalArgumentException("Recipe dump is " + reason + ": " + recipes.size() + " of " + expected);
         }
         return recipes;
     }
@@ -174,11 +178,11 @@ public final class RecipeDumpCodec {
             }
             inputs.add(new IngredientSlot(
                     candidates,
-                    in.has("tag") ? in.get("tag").getAsString() : null,
+                    hasNonNull(in, "tag") ? in.get("tag").getAsString() : null,
                     BigRational.parse(in.get("n").getAsString()),
                     BigRational.parse(in.get("p").getAsString()),
-                    in.has("catalyst") && in.get("catalyst").getAsBoolean(),
-                    in.has("secondary") && in.get("secondary").getAsBoolean(),
+                    hasNonNull(in, "catalyst") && in.get("catalyst").getAsBoolean(),
+                    hasNonNull(in, "secondary") && in.get("secondary").getAsBoolean(),
                     remainders(in, names)));
         }
         List<OutputSlot> outputs = new ArrayList<>();
@@ -191,7 +195,7 @@ public final class RecipeDumpCodec {
         }
         // Tiers, upgrades and formulas are not kept (architecture 6.1): the spec read back is passthrough
         // and says so; the dump line still names the formula the game used
-        ProcessSpec spec = obj.has("instant") && obj.get("instant").getAsBoolean()
+        ProcessSpec spec = hasNonNull(obj, "instant") && obj.get("instant").getAsBoolean()
                 ? ProcessSpec.instant()
                 : ProcessSpec.simple(
                         BigRational.parse(obj.get("ticks").getAsString()),
@@ -201,7 +205,7 @@ public final class RecipeDumpCodec {
                 obj.get("id").getAsString(),
                 obj.get("category").getAsString(),
                 obj.get("machine").getAsString(),
-                obj.has("icon") ? key(obj.get("icon").getAsString(), names) : null,
+                hasNonNull(obj, "icon") ? key(obj.get("icon").getAsString(), names) : null,
                 inputs,
                 outputs,
                 spec,
@@ -210,7 +214,7 @@ public final class RecipeDumpCodec {
     }
 
     private static Map<ResourceKey, IngredientSlot.Remainder> remainders(JsonObject in, Map<String, String> names) {
-        if (!in.has("left")) {
+        if (!hasNonNull(in, "left")) {
             return Map.of();
         }
         Map<ResourceKey, IngredientSlot.Remainder> result = new LinkedHashMap<>();
@@ -220,6 +224,10 @@ public final class RecipeDumpCodec {
                     key(r.get("r").getAsString(), names), BigRational.parse(r.get("n").getAsString())));
         }
         return result;
+    }
+
+    private static boolean hasNonNull(JsonObject obj, String member) {
+        return obj.has(member) && !obj.get(member).isJsonNull();
     }
 
     private static ResourceKey key(String canonical, Map<String, String> names) {

@@ -1,6 +1,5 @@
 plugins {
     id 'idea'
-    id 'maven-publish'
     id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
     id 'org.parchmentmc.librarian.forgegradle' version '1.+'
 }
@@ -74,9 +73,10 @@ dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
 
     // Pure-Java :core engine via Gradle Composite Build (included in dev runtime + Jar-in-Jar)
-    implementation 'com.mekaflow:mekaflow-core:0.1.1'
-    minecraftLibrary 'com.mekaflow:mekaflow-core:0.1.1'
-    jarJar('com.mekaflow:mekaflow-core:0.1.1') {
+    def coreArtifact = "com.mekaflow:mekaflow-core:${core_version}"
+    implementation coreArtifact
+    minecraftLibrary coreArtifact
+    jarJar(coreArtifact) {
         jarJar.ranged(it, '[0.1.0,1.0)')
     }
 
@@ -84,6 +84,8 @@ dependencies {
     compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-common-api:${jei_version}")
     compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge-api:${jei_version}")
     runtimeOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge:${jei_version}")
+    // fg.deobf drops transitive deps, so JEI's required config library is added explicitly
+    runtimeOnly fg.deobf("net.mezzdev.config:mezz_config-${minecraft_version}-forge:${mezz_config_version}")
 
     compileOnly fg.deobf("dev.emi:emi-forge:${emi_version}:api")
 

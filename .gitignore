@@ -25,3 +25,8 @@
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Scripts / Temp
+__pycache__/
+*.pyc
+*.tmp

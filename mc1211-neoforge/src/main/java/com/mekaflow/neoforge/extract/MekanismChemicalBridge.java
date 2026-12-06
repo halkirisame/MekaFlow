@@ -1,6 +1,7 @@
 package com.mekaflow.neoforge.extract;
 
 import com.mekaflow.core.model.ResourceKey;
+import com.mekaflow.neoforge.ModIntegrations;
 import com.mojang.logging.LogUtils;
 import org.slf4j.Logger;
 
@@ -69,6 +70,10 @@ public final class MekanismChemicalBridge {
     }
 
     private static boolean ensureMapper() {
+        if (!ModIntegrations.isLoaded(ModIntegrations.MEKANISM)) {
+            unavailable = true;
+            return false;
+        }
         if (initialized) {
             return true;
         }

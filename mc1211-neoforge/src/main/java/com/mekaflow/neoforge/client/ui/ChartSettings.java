@@ -241,13 +241,15 @@ public final class ChartSettings {
         ));
     }
 
-    public void toggleStopResource(ResourceKey resource) {
+    public boolean toggleStopResource(ResourceKey resource) {
         if (resource == null) {
-            return;
+            return false;
         }
         if (!stopResources.remove(resource)) {
             stopResources.add(resource);
+            return true;
         }
+        return false;
     }
 
     public void resetOverrides(Set<ResourceKey> defaultStops) {

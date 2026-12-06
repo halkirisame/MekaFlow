@@ -457,7 +457,6 @@ final class LayerAssigner {
             for (int i = 0; i < postorder.length - 1; i++) {
                 int child = postorder[i];
                 int te = parentEdge[child];
-                int par = parent[child];
                 boolean childIsTail = g.tail[te] == child;
                 int value = g.weight[te];
                 for (int e : g.incident[child]) {
@@ -465,10 +464,6 @@ final class LayerAssigner {
                         continue;
                     }
                     boolean isOut = g.tail[e] == child;
-                    int other = isOut ? g.head[e] : g.tail[e];
-                    if (other == par) {
-                        continue;
-                    }
                     boolean pointsToHead = isOut == childIsTail;
                     value += pointsToHead ? g.weight[e] : -g.weight[e];
                     if (treeEdge[e]) {

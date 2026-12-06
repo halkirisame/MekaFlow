@@ -9,6 +9,7 @@ import com.mekaflow.core.model.OutputSlot;
 import com.mekaflow.core.model.ProcessSpec;
 import com.mekaflow.core.model.ResourceKey;
 import com.mekaflow.core.model.ResourceKind;
+import com.mekaflow.core.model.UpgradeFormula;
 import com.mekaflow.core.model.UpgradeFormulas;
 import com.mekaflow.core.model.UpgradeType;
 import com.mekaflow.forge.ModIntegrations;
@@ -91,12 +92,11 @@ public final class MekanismProcessProvider implements ModProcessProvider {
         FloatingLong joulesPerTick = rule.joulesPerTick().apply(context.rawRecipe());
         BigRational baseFePerTick = joulesToFe(joulesPerTick);
 
-        boolean astralLoaded = ModIntegrations.isLoaded(ModIntegrations.ASTRAL_MEKANISM);
-        // The stack upgrade is Mekanism: Extras'. Only Extras' own factories (TileEntityExtraFactory, its tiers
-        // absolute..infinite) take it; neither Extras nor AME adds it to Mekanism's factories (jars 1.5.0 / 1.8.4)
-        boolean stackSupported = false;
-
-        List<MachineTier> tiers = availableTiers(rule.factory(), astralLoaded);
+        // The stack upgrade is Mekanism: Extras'. Only the add-on factories (Extras' TileEntityExtraFactory and
+        // Evolved Mekanism Extras' TileEntityEMExtraFactory) take it, as 2^stack operations a slot; Mekanism's own
+        // factories, Evolved Mekanism's tiers included, do not (jars 1.5.0 / 1.5.0-fix1 / 1.2.1-fix4)
+        List<MachineTier> tiers = availableTiers(rule.factory());
+        boolean stackSupported = tiers.stream().anyMatch(MekanismProcessProvider::takesStack);
         boolean empoweredLoaded = ModIntegrations.isLoaded(ModIntegrations.MEKANISM_EMPOWERED);
         List<UpgradeType> upgrades = rule.upgradeable()
                 ? supportedUpgrades(rule.gasUpgrade(), stackSupported, empoweredLoaded)
@@ -109,7 +109,7 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                 tiers,
                 upgrades,
                 FORMULA_ID,
-                UpgradeFormulas.exponentialMekanism(
+                stackOnlyOnStackTiers(UpgradeFormulas.exponentialMekanism(
                         maxUpgradeMultiplier(),
                         MAX_UPGRADES,
                         MAX_UPGRADES,
@@ -119,7 +119,7 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                         false,
                         rule.timing(),
                         empoweredLoaded ? empoweredMultiplier() : 0.0d
-                ),
+                )),
                 AccuracyLevel.CONFIG_DERIVED
         );
 
@@ -193,23 +193,71 @@ public final class MekanismProcessProvider implements ModProcessProvider {
         return Double.isFinite(multiplier) && multiplier >= 1.0d ? multiplier : 1.0d;
     }
 
-    private static List<MachineTier> availableTiers(boolean factory, boolean astralLoaded) {
+    /**
+     * The machine and the factories that run Mekanism's factory recipes: Mekanism's own, then each installed
+     * add-on's. Astral Mekanism's tiers belong to its own factories, not these.
+     */
+    private static List<MachineTier> availableTiers(boolean factory) {
         if (!factory) {
             return List.of(MachineTier.NORMAL);
         }
-        return astralLoaded ? MachineTier.AME_FACTORY_TIERS : MachineTier.MEKANISM_FACTORY_TIERS;
+        List<MachineTier> tiers = new ArrayList<>(MachineTier.MEKANISM_FACTORY_TIERS);
+        if (ModIntegrations.isLoaded(ModIntegrations.EVOLVED_MEKANISM)) {
+            tiers.addAll(MachineTier.EVOLVED_FACTORY_TIERS);
+        }
+        if (ModIntegrations.isLoaded(ModIntegrations.MEKANISM_EXTRAS)) {
+            tiers.addAll(MachineTier.EXTRAS_FACTORY_TIERS);
+        }
+        if (ModIntegrations.isLoaded(ModIntegrations.EVOLVED_MEKANISM_EXTRAS)) {
+            tiers.addAll(MachineTier.EMEXTRAS_FACTORY_TIERS);
+        }
+        return List.copyOf(tiers);
     }
+
+    private static boolean takesStack(MachineTier tier) {
+        return MachineTier.EXTRAS_FACTORY_TIERS.contains(tier) || MachineTier.EMEXTRAS_FACTORY_TIERS.contains(tier);
+    }
+
+    /** Drops the stack upgrade on a tier whose factory has no slot for it, keeping the formula's name. */
+    private static UpgradeFormula stackOnlyOnStackTiers(UpgradeFormula formula) {
+        return UpgradeFormula.named(formula.id(), (spec, upgrades, tier) -> {
+            if (takesStack(tier) || !upgrades.containsKey(UpgradeType.AME_STACK.id())) {
+                return formula.evaluate(spec, upgrades, tier);
+            }
+            Map<String, Integer> withoutStack = new HashMap<>(upgrades);
+            withoutStack.remove(UpgradeType.AME_STACK.id());
+            return formula.evaluate(spec, withoutStack, tier);
+        });
+    }
+
+    private static volatile boolean empoweredLookupDone;
+    private static volatile Object empoweredConfigInstance;
+    private static volatile java.lang.reflect.Method empoweredMultiplierMethod;
 
     /**
      * Mekanism: Empowered's own {@code maxUpgradeMultiplier} (20 by default). It is a Kotlin object, read
-     * reflectively so this class does not link against it.
+     * reflectively so this class does not link against it; the reflection lookup is cached once.
      */
-    private static double empoweredMultiplier() {
+    static double empoweredMultiplier() {
+        if (!empoweredLookupDone) {
+            try {
+                Class<?> config = Class.forName("dev.lapis256.mekanism_empowered.common.config.MekEmpGeneralConfig");
+                empoweredConfigInstance = config.getField("INSTANCE").get(null);
+                empoweredMultiplierMethod = config.getMethod("getMaxUpgradeMultiplier");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+                empoweredConfigInstance = null;
+                empoweredMultiplierMethod = null;
+            }
+            empoweredLookupDone = true;
+        }
+        java.lang.reflect.Method method = empoweredMultiplierMethod;
+        if (method == null) {
+            return EMPOWERED_DEFAULT_MULTIPLIER;
+        }
         try {
-            Class<?> config = Class.forName("dev.lapis256.mekanism_empowered.common.config.MekEmpGeneralConfig");
-            Object instance = config.getField("INSTANCE").get(null);
-            double multiplier = ((Number) config.getMethod("getMaxUpgradeMultiplier").invoke(instance)).doubleValue();
-            return Double.isFinite(multiplier) && multiplier >= 1.0d ? multiplier : 1.0d;
+            Object raw = method.invoke(empoweredConfigInstance);
+            double multiplier = raw instanceof Number number ? number.doubleValue() : Double.NaN;
+            return Double.isFinite(multiplier) && multiplier >= 1.0d ? multiplier : EMPOWERED_DEFAULT_MULTIPLIER;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
             return EMPOWERED_DEFAULT_MULTIPLIER;
         }
@@ -253,7 +301,8 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                     slot.amount(),
                     slot.chance(),
                     false,
-                    true
+                    true,
+                    slot.remainders()
             ));
         }
         return List.copyOf(adjusted);
@@ -371,7 +420,8 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                         true),
                 "mekanism:chemical_conversion", "mekanism:infusion_conversion", "mekanism:gas_conversion");
         register(rules, fixed(() -> FloatingLong.ZERO, 1L, false, false).withoutUpgrades(),
-                "mekanism:evaporating", "mekanism:thermal_evaporation_controller");
+                "mekanism:evaporating", "mekanism:thermal_evaporation_controller",
+                "mekanismgenerators:gas_burning_generator");
 
         return Map.copyOf(rules);
     }

@@ -116,4 +116,16 @@ class RecipeDumpCodecTest {
                 () -> RecipeDumpCodec.read(new StringReader(truncated)));
         assertTrue(e.getMessage().contains("truncated"));
     }
+
+    @Test
+    void explicitJsonNullOptionalFieldsAreAccepted() throws IOException {
+        String dump = """
+                {"schema":1,"recipes":1,"names":{"item:minecraft:sand":"Sand","item:minecraft:glass":"Glass"}}
+                {"id":"test:nulls","category":"minecraft:smelting","machine":"Furnace","icon":null,"source":"test","priority":0,"ticks":"200","fe":"0","accuracy":"EXACT","formula":"passthrough","instant":null,"in":[{"c":["item:minecraft:sand"],"tag":null,"n":"1","p":"1","catalyst":null,"secondary":null,"left":null}],"out":[{"r":"item:minecraft:glass","n":"1","p":"1"}]}
+                """;
+        List<NormalizedRecipe> read = RecipeDumpCodec.read(new StringReader(dump));
+        assertEquals(1, read.size());
+        assertNull(read.get(0).machineIconKey());
+        assertNull(read.get(0).inputs().get(0).tagId());
+    }
 }

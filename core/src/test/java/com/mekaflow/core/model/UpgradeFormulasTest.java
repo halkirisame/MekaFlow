@@ -63,6 +63,18 @@ class UpgradeFormulasTest {
     }
 
     @Test
+    void addOnFactoryRunsItsSlotsTimesTwoToTheStack() {
+        ProcessSpec spec = ProcessSpec.simple(BigRational.of(200), BigRational.of(50), AccuracyLevel.CONFIG_DERIVED);
+        ProcessMetrics m = UpgradeFormulas.exponentialMekanism(10.0d, 8, 8, 8, false, true, false,
+                        OperationTiming.WHOLE_TICKS)
+                .evaluate(spec, Map.of(SPEED, 8, UpgradeType.AME_STACK.id(), 3), MachineTier.EXTRAS_INFINITE);
+        // 17 slots * 2^3 operations each, every 20 ticks; each operation still draws 50 * 10^2 FE a tick
+        assertEquals(BigRational.of(17 * 8), m.operationsPerBatch());
+        assertEquals(BigRational.of(20), m.ticksPerBatch());
+        assertEquals(BigRational.of(50L * 100 * 17 * 8), m.fePerTick());
+    }
+
+    @Test
     void timedMachineCutsItsTimeToWholeTicks() {
         // 200 * 10^(-4/8) = 63.25 ticks, which the machine runs as 63
         ProcessMetrics m = evaluate(10.0d, false, OperationTiming.WHOLE_TICKS, 200, 50, Map.of(SPEED, 4));

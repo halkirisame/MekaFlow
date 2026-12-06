@@ -153,8 +153,8 @@ final class JeiHoverAdapter {
         return manager.createTypedIngredient(type, value.get()).map(t -> t);
     }
 
-    private static Optional<ResourceKey> fromTypedIngredient(ITypedIngredient<?> typed,
-                                                              IJeiRuntime runtime) {
+    static Optional<ResourceKey> fromTypedIngredient(ITypedIngredient<?> typed,
+                                                      IJeiRuntime runtime) {
         if (typed == null || typed.getIngredient() == null) {
             return Optional.empty();
         }

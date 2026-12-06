@@ -43,6 +43,9 @@
     "mek_gas:mekanism:chlorine",
     "mek_gas:mekanism:hydrogen",
     "mek_gas:mekanism:oxygen",
+    "mek_chemical:mekanism:chlorine",
+    "mek_chemical:mekanism:hydrogen",
+    "mek_chemical:mekanism:oxygen",
 
     "item:ae2:certus_quartz_crystal",
     "item:ae2:charged_certus_quartz_crystal",

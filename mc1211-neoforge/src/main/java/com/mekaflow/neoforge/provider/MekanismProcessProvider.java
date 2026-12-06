@@ -96,14 +96,11 @@ public final class MekanismProcessProvider implements ModProcessProvider {
         long joulesPerTick = rule.joulesPerTick().apply(context.rawRecipe());
         BigRational baseFePerTick = joulesToFe(joulesPerTick);
 
-        boolean astralLoaded = ModIntegrations.isLoaded(ModIntegrations.ASTRAL_MEKANISM);
         // The stack upgrade is Mekanism: Extras'. Only Extras' own factories (TileEntityAdvancedFactory) take it;
         // Extras does not add it to Mekanism's factories (mekanism_extras-1.21.1-1.2.1 jar)
-        boolean stackSupported = false;
-
-        List<MachineTier> tiers = availableTiers(rule.factory(), astralLoaded);
+        List<MachineTier> tiers = availableTiers(rule.factory());
         List<UpgradeType> upgrades = rule.upgradeable()
-                ? supportedUpgrades(rule.gasUpgrade(), stackSupported)
+                ? supportedUpgrades(rule.gasUpgrade())
                 : List.of();
 
         ProcessSpec spec = new ProcessSpec(
@@ -119,7 +116,7 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                         MAX_UPGRADES,
                         MAX_UPGRADES,
                         rule.gasUpgrade(),
-                        stackSupported,
+                        false,
                         false,
                         rule.timing()
                 ),
@@ -193,29 +190,26 @@ public final class MekanismProcessProvider implements ModProcessProvider {
         return Double.isFinite(multiplier) && multiplier >= 1.0d ? multiplier : 1.0d;
     }
 
-    private static List<MachineTier> availableTiers(boolean factory, boolean astralLoaded) {
+    /** Mekanism's own factories. Astral Mekanism does not exist on 1.21.1; other add-ons are not checked. */
+    private static List<MachineTier> availableTiers(boolean factory) {
         if (!factory) {
             return List.of(MachineTier.NORMAL);
         }
-        return astralLoaded ? MachineTier.AME_FACTORY_TIERS : MachineTier.MEKANISM_FACTORY_TIERS;
+        return MachineTier.MEKANISM_FACTORY_TIERS;
     }
 
-    private static List<UpgradeType> supportedUpgrades(boolean gasUpgrade, boolean stackSupported) {
-        List<UpgradeType> upgrades = new ArrayList<>(4);
+    private static List<UpgradeType> supportedUpgrades(boolean gasUpgrade) {
+        List<UpgradeType> upgrades = new ArrayList<>(3);
         upgrades.add(UpgradeType.MEKANISM_SPEED);
         upgrades.add(UpgradeType.MEKANISM_ENERGY);
         if (gasUpgrade) {
             upgrades.add(UpgradeType.MEKANISM_GAS);
         }
-        if (stackSupported) {
-            upgrades.add(UpgradeType.AME_STACK);
-        }
         return List.copyOf(upgrades);
     }
 
     /**
-     * Marks the secondary chemical input so the core formula scales it by
-     * M^(speed/8 - chemical/8). Other chemicals are deliberately left untouched.
+     * Marks chemical inputs so the core formula scales them with the gas/chemical upgrade.
      */
     private static List<IngredientSlot> markSecondaryChemicalInputs(List<IngredientSlot> inputs) {
         List<IngredientSlot> adjusted = new ArrayList<>(inputs.size());
@@ -232,7 +226,8 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                     slot.amount(),
                     slot.chance(),
                     false,
-                    true
+                    true,
+                    slot.remainders()
             ));
         }
         return List.copyOf(adjusted);
@@ -359,7 +354,8 @@ public final class MekanismProcessProvider implements ModProcessProvider {
                         true),
                 "mekanism:chemical_conversion", "mekanism:infusion_conversion", "mekanism:gas_conversion");
         register(rules, fixed(() -> 0L, 1L, false, false).withoutUpgrades(),
-                "mekanism:evaporating", "mekanism:thermal_evaporation_controller");
+                "mekanism:evaporating", "mekanism:thermal_evaporation_controller",
+                "mekanismgenerators:gas_burning_generator");
 
         return Map.copyOf(rules);
     }

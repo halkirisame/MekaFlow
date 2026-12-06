@@ -55,11 +55,15 @@ public final class FlowGraphSolver {
         Map<ResourceKey, BigRational> safeStock = stockSnapshot == null ? Map.of() : stockSnapshot;
 
         BuildState state = new BuildState(config);
+        Map<ResourceKey, BigRational> stockForTags =
+                (config.stockDiffEnabled() && !config.calculationMode().isThroughput() && !safeStock.isEmpty())
+                        ? safeStock : Map.of();
         String rootNodeId;
         if (config.direction() == ChartDirection.DOWNSTREAM) {
-            rootNodeId = state.createLeafNode(config.rootResource(), NodeKind.RAW_MATERIAL, 0, false, false);
+            rootNodeId = state.createLeafNode(config.rootResource(), NodeKind.RAW_MATERIAL, 0, false, false, null);
         } else {
-            rootNodeId = expandUpstream(state, config.rootResource(), 0, new LinkedHashMap<>(), new HashMap<>());
+            rootNodeId = expandUpstream(state, config.rootResource(), 0, null,
+                    new LinkedHashMap<>(), new HashMap<>(), stockForTags);
         }
 
         if (config.direction() == ChartDirection.DOWNSTREAM || config.direction() == ChartDirection.BIDIRECTIONAL) {
@@ -91,7 +95,7 @@ public final class FlowGraphSolver {
         BigRational two = BigRational.of(2L);
         for (int iter = 0; iter < MAX_RECYCLING_ITERATIONS; iter++) {
             SolvePassResult pass = runDemandPass(
-                    config, state, reverseTopo, evaluated, safeStock, recyclePool, rootNodeId
+                    config, state, reverseTopo, evaluated, safeStock, stockForTags, recyclePool, rootNodeId
             );
             lastPass = pass;
 
@@ -123,7 +127,7 @@ public final class FlowGraphSolver {
                     BigRational dr = rCurr.subtract(rPrev);
                     BigRational dp = pCurr.subtract(pPrev);
                     BigRational denom = dr.subtract(dp);
-                    if (!dr.isZero() && denom.isPositive()) {
+                    if (!dr.isZero() && (dr.isPositive() ? denom.isPositive() : denom.isNegative())) {
                         BigRational num = pPrev.multiply(rCurr).subtract(pCurr.multiply(rPrev));
                         BigRational maxBound = dCurr.min(pPrev.max(pCurr));
                         target = num.divide(denom).max(BigRational.ZERO).min(maxBound);
@@ -133,8 +137,9 @@ public final class FlowGraphSolver {
                 } else {
                     target = usable;
                 }
-                if (!config.calculationMode().isThroughput()) {
-                    // Batch: whole crafts produce whole items / mB, so reuse whole amounts only
+                if (!config.calculationMode().isThroughput() && key.kind() == ResourceKind.ITEM) {
+                    // Batch: item crafts produce whole items, so reuse whole item counts only;
+                    // continuous fluid/chemical byproducts can be reused fractionally.
                     target = BigRational.of(target.floor());
                 }
 
@@ -162,13 +167,13 @@ public final class FlowGraphSolver {
             while ((clampedPool = clampRecycleToProduced(lastPass)) != null) {
                 if (++clampPasses > MAX_RECYCLING_ITERATIONS) {
                     lastPass = runDemandPass(
-                            config, state, reverseTopo, evaluated, safeStock, Map.of(), rootNodeId
+                            config, state, reverseTopo, evaluated, safeStock, stockForTags, Map.of(), rootNodeId
                     );
                     state.warnings.add("Byproduct reuse did not settle; byproducts are not offset in this chart.");
                     break;
                 }
                 lastPass = runDemandPass(
-                        config, state, reverseTopo, evaluated, safeStock, clampedPool, rootNodeId
+                        config, state, reverseTopo, evaluated, safeStock, stockForTags, clampedPool, rootNodeId
                 );
             }
         }
@@ -180,19 +185,28 @@ public final class FlowGraphSolver {
             finalEdges.add(new FlowEdge(e.fromNodeId, e.toNodeId, e.resource, flow, e.kind));
         }
 
-        // Add BYPRODUCT_REUSE edges from byproduct producer -> consumer/producer node of that resource
+        // Add BYPRODUCT_REUSE edges from byproduct producer -> every node that consumed recycled byproduct
         Map<ResourceKey, BigRational> recycledLoopFlows = new LinkedHashMap<>();
         if (config.offsetByproducts()) {
             for (Map.Entry<ResourceKey, BigRational> entry : lastPass.byproductOffsetUsed.entrySet()) {
                 if (entry.getValue().isPositive()) {
                     recycledLoopFlows.put(entry.getKey(), entry.getValue());
-                    String producerId = lastPass.byproductProducerNode.get(entry.getKey());
-                    String targetNodeId = state.dagNodesByResource.get(entry.getKey());
-                    if (producerId != null && targetNodeId != null && !producerId.equals(targetNodeId)) {
-                        finalEdges.add(new FlowEdge(
-                                producerId, targetNodeId, entry.getKey(), entry.getValue(), EdgeKind.BYPRODUCT_REUSE
-                        ));
-                    }
+                }
+            }
+            for (Map.Entry<String, BigRational> nodeOff : lastPass.byproductOffsetNode.entrySet()) {
+                if (!nodeOff.getValue().isPositive()) {
+                    continue;
+                }
+                MutableNode targetNode = state.nodes.get(nodeOff.getKey());
+                if (targetNode == null) {
+                    continue;
+                }
+                String producerId = lastPass.byproductProducerNode.get(targetNode.primaryResource);
+                if (producerId != null && !producerId.equals(targetNode.nodeId)) {
+                    finalEdges.add(new FlowEdge(
+                            producerId, targetNode.nodeId, targetNode.primaryResource,
+                            nodeOff.getValue(), EdgeKind.BYPRODUCT_REUSE
+                    ));
                 }
             }
         }
@@ -284,14 +298,54 @@ public final class FlowGraphSolver {
                     if (ep.spec.accuracy() == AccuracyLevel.UNKNOWN) {
                         unknownProcessNodes++;
                     }
-                    MachineGroupKey gk = new MachineGroupKey(
-                            mn.recipe.categoryId(),
-                            mn.recipe.machineDisplayName(),
-                            ep.tier,
-                            ep.upgrades
-                    );
-                    machineGroups.computeIfAbsent(gk, k -> new MachineAccumulator(gk))
-                            .add(machExact, nodeFePerTick);
+                    if (!ep.spec.isInstant()) {
+                        MachineGroupKey gk = new MachineGroupKey(
+                                mn.recipe.categoryId(),
+                                mn.recipe.machineDisplayName(),
+                                ep.tier,
+                                ep.upgrades
+                        );
+                        machineGroups.computeIfAbsent(gk, k -> new MachineAccumulator(gk))
+                                .add(machExact, nodeFePerTick);
+                    }
+                }
+            }
+        }
+
+        // Account for lossy or pinned-conversion feedback cycles so they never fabricate resources for free
+        Map<String, BigRational> feedbackDemandByNode = new LinkedHashMap<>();
+        for (MutableEdge e : state.edges) {
+            if (e.kind == EdgeKind.FEEDBACK_CYCLE) {
+                BigRational flow = lastPass.edgeFlows.getOrDefault(e.edgeKey(), BigRational.ZERO);
+                if (flow.isPositive()) {
+                    feedbackDemandByNode.merge(e.fromNodeId, flow, BigRational::add);
+                }
+            }
+        }
+        for (Map.Entry<String, BigRational> fb : feedbackDemandByNode.entrySet()) {
+            MutableNode anc = state.nodes.get(fb.getKey());
+            if (anc == null || anc.kind != NodeKind.PRODUCTION || anc.recipe == null) {
+                continue;
+            }
+            BigRational crafts = lastPass.craftCounts.getOrDefault(anc.nodeId, BigRational.ZERO);
+            BigRational produced = crafts.multiply(anc.recipe.expectedOutputOf(anc.primaryResource));
+            BigRational extDemand = lastPass.netDemand.getOrDefault(anc.nodeId, BigRational.ZERO);
+            BigRational fbConsumed = fb.getValue();
+            boolean strictlyLossy = fbConsumed.compareTo(produced) > 0;
+            boolean pinnedNonIncreasing = fbConsumed.compareTo(produced) >= 0
+                    && anc.nodeId.equals(rootNodeId)
+                    && config.recipeOverrides().containsKey(anc.primaryResource);
+            if (strictlyLossy || pinnedNonIncreasing) {
+                // Mass balance: to deliver extDemand while feeding fbConsumed back into the cycle,
+                // external makeup of (extDemand + fbConsumed - produced) is unavoidable.
+                BigRational makeup = extDemand.add(fbConsumed).subtract(produced);
+                if (makeup.isPositive()) {
+                    netRawMaterials.merge(anc.primaryResource, makeup, BigRational::add);
+                    String lossWarn = anc.primaryResource.displayName()
+                            + " feedback cycle consumes at least as much as it produces; external supply required.";
+                    if (!warnings.contains(lossWarn)) {
+                        warnings.add(lossWarn);
+                    }
                 }
             }
         }
@@ -367,9 +421,10 @@ public final class FlowGraphSolver {
      *                   recipes between it and {@code resource} consume per unit of it (null when unknown); lets the
      *                   index tell a loop that loses material at an ancestor from a feedback loop
      */
-    private String expandUpstream(BuildState state, ResourceKey resource, int depth,
+    private String expandUpstream(BuildState state, ResourceKey resource, int depth, String parentNodeId,
                                   Map<ResourceKey, String> activePathNodes,
-                                  Map<ResourceKey, BigRational> pathDemand) {
+                                  Map<ResourceKey, BigRational> pathDemand,
+                                  Map<ResourceKey, BigRational> stockForTags) {
         MutableNode promotedTruncated = null;
         if (state.config.graphMode() == GraphMode.DAG_MERGED) {
             String existingId = state.dagNodesByResource.get(resource);
@@ -385,9 +440,11 @@ public final class FlowGraphSolver {
         // User stop-list check (allow stopping non-root)
         if (depth > 0 && state.config.stopResources().contains(resource)) {
             if (promotedTruncated != null) {
+                promotedTruncated.truncatedByDepth = false;
+                promotedTruncated.stoppedByUser = true;
                 return promotedTruncated.nodeId;
             }
-            return state.createLeafNode(resource, NodeKind.RAW_MATERIAL, depth, false, true);
+            return state.createLeafNode(resource, NodeKind.RAW_MATERIAL, depth, false, true, parentNodeId);
         }
 
         RecipeSelection selection = index.selectRecipe(
@@ -407,13 +464,14 @@ public final class FlowGraphSolver {
         }
         if (chosenOpt.isEmpty()) {
             if (promotedTruncated != null) {
+                promotedTruncated.truncatedByDepth = false;
                 return promotedTruncated.nodeId;
             }
-            return state.createLeafNode(resource, NodeKind.RAW_MATERIAL, depth, false, false);
+            return state.createLeafNode(resource, NodeKind.RAW_MATERIAL, depth, false, false, parentNodeId);
         }
 
         if (depth >= state.config.maxDepth()) {
-            return state.createLeafNode(resource, NodeKind.RAW_MATERIAL, depth, true, false);
+            return state.createLeafNode(resource, NodeKind.RAW_MATERIAL, depth, true, false, parentNodeId);
         }
 
         NormalizedRecipe recipe = chosenOpt.get();
@@ -425,7 +483,7 @@ public final class FlowGraphSolver {
             promotedTruncated.truncatedByDepth = false;
             nodeId = promotedTruncated.nodeId;
         } else {
-            nodeId = state.createProductionNode(resource, recipe, depth);
+            nodeId = state.createProductionNode(resource, recipe, depth, parentNodeId);
         }
 
         NodeOverride override = state.config.nodeOverrides().get(nodeId);
@@ -436,16 +494,19 @@ public final class FlowGraphSolver {
 
         String previousPathNode = activePathNodes.put(resource, nodeId);
         BigRational outputPerCraft = recipe.expectedOutputOf(resource);
+        // Apply secondary input scaling (e.g. Mekanism Gas Upgrade) so pathDemand matches real consumption
+        BigRational secMult = evaluateNodeProcess(state.config, state.nodes.get(nodeId))
+                .metrics.secondaryInputMultiplier();
         Map<ResourceKey, BigRational> inputPerCraft = new HashMap<>();
         for (IngredientSlot slot : recipe.inputs()) {
             if (!slot.catalyst()) {
-                inputPerCraft.merge(index.selectPreferredCandidate(slot), slot.effectiveAmountPerCraft(null),
-                        BigRational::add);
+                ResourceKey chosen = index.selectPreferredCandidate(slot, stockForTags);
+                inputPerCraft.merge(chosen, slot.effectiveAmountPerCraft(secMult), BigRational::add);
             }
         }
         Set<ResourceKey> expandedInputs = new LinkedHashSet<>();
         for (IngredientSlot slot : recipe.inputs()) {
-            ResourceKey inputKey = index.selectPreferredCandidate(slot);
+            ResourceKey inputKey = index.selectPreferredCandidate(slot, stockForTags);
             if (slot.catalyst()) {
                 String catId = state.createOrGetCatalystNode(inputKey, depth + 1);
                 state.addEdge(catId, nodeId, inputKey, EdgeKind.CATALYST_LINK);
@@ -465,8 +526,8 @@ public final class FlowGraphSolver {
                 }
                 continue;
             }
-            String childId = expandUpstream(state, inputKey, depth + 1, activePathNodes,
-                    childDemand(pathDemand, resource, inputPerCraft.get(inputKey), outputPerCraft));
+            String childId = expandUpstream(state, inputKey, depth + 1, nodeId, activePathNodes,
+                    childDemand(pathDemand, resource, inputPerCraft.get(inputKey), outputPerCraft), stockForTags);
             state.addEdge(childId, nodeId, inputKey, EdgeKind.MATERIAL_FLOW);
         }
         if (previousPathNode != null) {
@@ -661,6 +722,7 @@ public final class FlowGraphSolver {
             List<String> reverseTopo,
             Map<String, EvaluatedProcess> evaluated,
             Map<ResourceKey, BigRational> initialStock,
+            Map<ResourceKey, BigRational> stockForTags,
             Map<ResourceKey, BigRational> recyclePoolInput,
             String rootNodeId
     ) {
@@ -720,8 +782,10 @@ public final class FlowGraphSolver {
                 continue;
             }
             BigRational crafts = net.divide(outputPerCraft);
-            if (!config.calculationMode().isThroughput()) {
-                // Batch (§5.4): an operation cannot run in part, so craft whole times and leave the remainder over
+            boolean discreteBatch = isDiscreteBatchRecipe(node.primaryResource, recipe);
+            if (!config.calculationMode().isThroughput() && discreteBatch) {
+                // Batch (§5.4): operations producing or consuming discrete items cannot run in part, so craft whole
+                // times and leave the remainder over; pure fluid/chemical operations process continuously.
                 crafts = BigRational.of(crafts.ceil());
                 BigRational leftover = crafts.multiply(outputPerCraft).subtract(net);
                 if (leftover.isPositive()) {
@@ -754,8 +818,8 @@ public final class FlowGraphSolver {
                 BigRational duration;
                 if (!metrics.ticksPerBatch().isPositive()) {
                     duration = BigRational.ZERO;
-                } else if (node.primaryResource.kind() == ResourceKind.ITEM) {
-                    // Item batches execute in discrete cycles of up to opsPerBatch parallel operations
+                } else if (discreteBatch) {
+                    // Discrete batches execute in integer cycles of up to opsPerBatch parallel operations
                     if (opsPerBatch.isPositive()) {
                         BigInteger batchCycles = crafts.divide(opsPerBatch).ceil();
                         duration = BigRational.of(batchCycles).multiply(metrics.ticksPerBatch());
@@ -763,19 +827,19 @@ public final class FlowGraphSolver {
                         duration = BigRational.ZERO;
                     }
                 } else {
-                    // Fluids / chemicals process continuously
+                    // Pure fluid / chemical steps process continuously
                     duration = metrics.operationsPerTick().isPositive()
                             ? crafts.divide(metrics.operationsPerTick())
                             : BigRational.ZERO;
                 }
                 res.nodeDurationTicks.put(nodeId, duration);
 
-                // Active FE/t of a single machine running this batch
+                // Active FE/t of a single machine running this batch; instant processes need 0 machines
                 BigRational utilization = opsPerBatch.isPositive()
                         ? crafts.min(opsPerBatch).divide(opsPerBatch)
                         : BigRational.ONE;
                 res.nodeActiveFePerTick.put(nodeId, metrics.fePerTick().multiply(utilization));
-                res.machinesExact.put(nodeId, BigRational.ONE);
+                res.machinesExact.put(nodeId, ep.spec.isInstant() ? BigRational.ZERO : BigRational.ONE);
             }
 
             // Record byproducts produced by this node
@@ -793,7 +857,7 @@ public final class FlowGraphSolver {
             Map<ResourceKey, BigRational> inputReqByKey = new LinkedHashMap<>();
             Map<ResourceKey, BigRational> catalystReqByKey = new LinkedHashMap<>();
             for (IngredientSlot slot : recipe.inputs()) {
-                ResourceKey inKey = index.selectPreferredCandidate(slot);
+                ResourceKey inKey = index.selectPreferredCandidate(slot, stockForTags);
                 if (slot.catalyst()) {
                     catalystReqByKey.merge(inKey, slot.amount(), BigRational::max);
                 } else {
@@ -833,6 +897,23 @@ public final class FlowGraphSolver {
         return res;
     }
 
+    /**
+     * In batch mode, any recipe that produces or consumes discrete items must execute an integer number of crafts
+     * (you cannot melt 1/90 of an amethyst shard or liquify 1/8 of a berry); pure fluid/chemical recipes process
+     * continuously without rounding up.
+     */
+    private static boolean isDiscreteBatchRecipe(ResourceKey primaryResource, NormalizedRecipe recipe) {
+        if (primaryResource.kind() == ResourceKind.ITEM) {
+            return true;
+        }
+        for (IngredientSlot slot : recipe.inputs()) {
+            if (!slot.catalyst() && slot.primaryCandidate().kind() == ResourceKind.ITEM) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static final class BuildState {
         final ChartConfig config;
         final Map<String, MutableNode> nodes = new LinkedHashMap<>();
@@ -848,7 +929,7 @@ public final class FlowGraphSolver {
             this.config = config;
         }
 
-        String allocateId(ResourceKey key, boolean isDerivative, boolean isCatalyst) {
+        String allocateId(ResourceKey key, boolean isDerivative, boolean isCatalyst, String parentId) {
             if (isCatalyst) {
                 return "cat:" + key.canonicalId();
             }
@@ -858,19 +939,29 @@ public final class FlowGraphSolver {
             if (config.graphMode() == GraphMode.DAG_MERGED) {
                 return key.canonicalId();
             }
-            return "n" + (seq++) + ":" + key.canonicalId();
+            // Path-based stable ID in TREE_EXPANDED mode so nodeOverrides survive re-expansion and JSON import
+            String base = parentId == null ? key.canonicalId() : parentId + ">" + key.canonicalId();
+            if (!nodes.containsKey(base)) {
+                return base;
+            }
+            int dup = 2;
+            while (nodes.containsKey(base + "#" + dup)) {
+                dup++;
+            }
+            return base + "#" + dup;
         }
 
-        String createProductionNode(ResourceKey resource, NormalizedRecipe recipe, int depth) {
-            String id = allocateId(resource, false, false);
+        String createProductionNode(ResourceKey resource, NormalizedRecipe recipe, int depth, String parentId) {
+            String id = allocateId(resource, false, false, parentId);
             MutableNode node = new MutableNode(id, resource, NodeKind.PRODUCTION, recipe, depth, false, false);
             nodes.put(id, node);
             dagNodesByResource.putIfAbsent(resource, id);
             return id;
         }
 
-        String createLeafNode(ResourceKey resource, NodeKind kind, int depth, boolean truncated, boolean stopped) {
-            String id = allocateId(resource, false, false);
+        String createLeafNode(ResourceKey resource, NodeKind kind, int depth, boolean truncated, boolean stopped,
+                              String parentId) {
+            String id = allocateId(resource, false, false, parentId);
             MutableNode node = new MutableNode(id, resource, kind, null, depth, truncated, stopped);
             nodes.put(id, node);
             dagNodesByResource.putIfAbsent(resource, id);
@@ -882,7 +973,7 @@ public final class FlowGraphSolver {
             if (existing != null) {
                 return existing;
             }
-            String id = allocateId(resource, false, true);
+            String id = allocateId(resource, false, true, null);
             MutableNode node = new MutableNode(id, resource, NodeKind.CATALYST, null, depth, false, false);
             nodes.put(id, node);
             catalystNodesByResource.put(resource, id);
@@ -890,7 +981,7 @@ public final class FlowGraphSolver {
         }
 
         String createDerivativeNode(ResourceKey resource, NormalizedRecipe recipe) {
-            String id = allocateId(resource, true, false);
+            String id = allocateId(resource, true, false, null);
             MutableNode node = new MutableNode(id, resource, NodeKind.DERIVATIVE, recipe, -1, false, false);
             nodes.put(id, node);
             return id;
@@ -931,7 +1022,7 @@ public final class FlowGraphSolver {
         NormalizedRecipe recipe;
         int depth;
         boolean truncatedByDepth;
-        final boolean stoppedByUser;
+        boolean stoppedByUser;
 
         MutableNode(String nodeId, ResourceKey primaryResource, NodeKind kind, NormalizedRecipe recipe,
                     int depth, boolean truncatedByDepth, boolean stoppedByUser) {

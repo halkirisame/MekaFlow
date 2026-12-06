@@ -143,7 +143,7 @@ public final class ResourceIconRenderer {
             return null;
         }
         Item item = ForgeRegistries.ITEMS.getValue(id);
-        if (item == Items.AIR) {
+        if (item == null || item == Items.AIR) {
             return null;
         }
         return new ItemIcon(new ItemStack(item));

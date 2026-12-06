@@ -55,5 +55,7 @@ class BigRationalTest {
         assertEquals("2m 0s", QuantityFormatter.formatDurationTicks(BigRational.of(2399)));
         BigRational hugeTicks = BigRational.of(BigInteger.TEN.pow(400));
         assertTrue(QuantityFormatter.formatDurationTicks(hugeTicks).endsWith("s"));
+        assertEquals("-1m 5s", QuantityFormatter.formatDurationTicks(BigRational.of(-1300)));
+        assertEquals("-2.5s", QuantityFormatter.formatDurationTicks(BigRational.of(-50)));
     }
 }

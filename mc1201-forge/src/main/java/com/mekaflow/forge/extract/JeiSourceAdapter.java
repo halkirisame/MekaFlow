@@ -55,63 +55,265 @@ public final class JeiSourceAdapter {
     private static final Method SLOT_GET_TAG_KEY = resolveMethod(IRecipeSlotView.class, "getTagKey");
     private static final Method HELPER_GET_AMOUNT =
             resolveMethod(IIngredientHelper.class, "getAmount", Object.class);
+    private static volatile long lastCollectedRawCount = -1L;
 
     private JeiSourceAdapter() {
     }
 
-    public static List<NormalizedRecipe> collect() {
+    public static void resetCollectedCount() {
+        lastCollectedRawCount = -1L;
+    }
+
+    public static long lastCollectedRawCount() {
+        return lastCollectedRawCount;
+    }
+
+    public static boolean isDeferredLoading() {
+        return JeiPluginBridge.isDeferredLoading();
+    }
+
+    /**
+     * Counts the recipes currently exposed by JEI across all categories without constructing
+     * recipe layouts. Returns {@code -1} if JEI is unavailable or throws.
+     */
+    public static long countRecipes() {
         IJeiRuntime runtime = JeiPluginBridge.getRuntime();
         if (runtime == null) {
-            return List.of();
+            return -1L;
         }
-        List<NormalizedRecipe> results = new ArrayList<>();
+        try {
+            IRecipeManager recipeManager = runtime.getRecipeManager();
+            long total = 0L;
+            for (IRecipeCategory<?> category : recipeManager.createRecipeCategoryLookup().get().toList()) {
+                try {
+                    total += recipeManager.createRecipeLookup(category.getRecipeType()).get().count();
+                } catch (RuntimeException | LinkageError ignored) {
+                    // Match collect()'s per-category error isolation so a broken category cannot
+                    // cause perpetual staleness mismatches.
+                }
+            }
+            return total;
+        } catch (RuntimeException | LinkageError exception) {
+            return -1L;
+        }
+    }
+
+    /**
+     * True when JEI currently exposes a different number of recipes than during the last snapshot.
+     */
+    public static boolean isIndexStale() {
+        long collected = lastCollectedRawCount;
+        if (collected < 0L) {
+            return false;
+        }
+        long current = countRecipes();
+        return current >= 0L && current != collected;
+    }
+
+    /**
+     * Starts an incremental client-thread extraction session suitable for time-slicing across
+     * frames. Returns {@code null} when JEI is unavailable or cannot enumerate categories.
+     */
+    static RecipeSnapshotStepper startSession() {
+        IJeiRuntime runtime = JeiPluginBridge.getRuntime();
+        if (runtime == null) {
+            return null;
+        }
         try {
             IRecipeManager recipeManager = runtime.getRecipeManager();
             IIngredientManager ingredientManager = runtime.getIngredientManager();
             IFocusFactory focusFactory = runtime.getJeiHelpers().getFocusFactory();
             IFocusGroup emptyFocus = focusFactory.getEmptyFocusGroup();
             List<IRecipeCategory<?>> categories = recipeManager.createRecipeCategoryLookup().get().toList();
-            for (IRecipeCategory<?> category : categories) {
-                try {
-                    results.addAll(collectCategory(recipeManager, category, focusFactory, emptyFocus,
-                            ingredientManager));
-                } catch (RuntimeException | LinkageError exception) {
-                    LOGGER.debug("Skipping JEI category {} after extraction failure",
-                            categoryId(category), exception);
-                }
-            }
+            return new CollectionSession(runtime, recipeManager, ingredientManager, focusFactory,
+                    emptyFocus, categories);
         } catch (RuntimeException | LinkageError exception) {
             LOGGER.warn("JEI recipe enumeration failed; keeping the previous index", exception);
+            return null;
         }
-        return results;
     }
 
-    private static <R> List<NormalizedRecipe> collectCategory(IRecipeManager recipeManager,
-                                                               IRecipeCategory<R> category,
-                                                               IFocusFactory focusFactory,
-                                                               IFocusGroup emptyFocus,
-                                                               IIngredientManager ingredientManager) {
-        String categoryId = categoryId(category);
-        String machineName = category.getTitle().getString();
-        ResourceKey machineIcon = resolveMachineIcon(recipeManager, category, ingredientManager);
-        List<R> recipes = recipeManager.createRecipeLookup(category.getRecipeType()).get().toList();
-        List<NormalizedRecipe> results = new ArrayList<>(recipes.size());
-        for (R recipe : recipes) {
+    public static List<NormalizedRecipe> collect() {
+        RecipeSnapshotStepper session = startSession();
+        if (session == null) {
+            return List.of();
+        }
+        session.step(Long.MAX_VALUE);
+        return session.isAborted() ? List.of() : session.results();
+    }
+
+    private static final class CollectionSession implements RecipeSnapshotStepper {
+
+        private final IJeiRuntime runtime;
+        private final IRecipeManager recipeManager;
+        private final IIngredientManager ingredientManager;
+        private final IFocusFactory focusFactory;
+        private final IFocusGroup emptyFocus;
+        private final List<IRecipeCategory<?>> categories;
+        private final List<NormalizedRecipe> results = new ArrayList<>();
+
+        private int categoryIndex;
+        private CategoryCursor<?> cursor;
+        private long rawCount;
+        private int skippedCategories;
+        private int skippedRecipes;
+        private boolean aborted;
+        private boolean finished;
+
+        private CollectionSession(IJeiRuntime runtime,
+                                  IRecipeManager recipeManager,
+                                  IIngredientManager ingredientManager,
+                                  IFocusFactory focusFactory,
+                                  IFocusGroup emptyFocus,
+                                  List<IRecipeCategory<?>> categories) {
+            this.runtime = runtime;
+            this.recipeManager = recipeManager;
+            this.ingredientManager = ingredientManager;
+            this.focusFactory = focusFactory;
+            this.emptyFocus = emptyFocus;
+            this.categories = categories;
+        }
+
+        @Override
+        public boolean step(long budgetNanos) {
+            if (finished) {
+                return true;
+            }
+            if (JeiPluginBridge.getRuntime() != runtime) {
+                aborted = true;
+                finished = true;
+                return true;
+            }
+            long sliceStart = System.nanoTime();
+            boolean progressed = false;
             try {
-                Optional<IRecipeLayoutDrawable<R>> layout =
-                        recipeManager.createRecipeLayoutDrawable(category, recipe, emptyFocus);
+                while (cursor != null || categoryIndex < categories.size()) {
+                    if (cursor == null) {
+                        IRecipeCategory<?> category = categories.get(categoryIndex++);
+                        cursor = openCategory(category);
+                        if (cursor == null) {
+                            progressed = true;
+                            if (budgetExceeded(sliceStart, budgetNanos)) {
+                                return false;
+                            }
+                            continue;
+                        }
+                    }
+                    while (cursor.hasNext()) {
+                        if (progressed && budgetExceeded(sliceStart, budgetNanos)) {
+                            return false;
+                        }
+                        cursor.extractNext(this);
+                        progressed = true;
+                    }
+                    cursor = null;
+                    if (progressed && budgetExceeded(sliceStart, budgetNanos)) {
+                        return false;
+                    }
+                }
+                lastCollectedRawCount = rawCount;
+                finished = true;
+                return true;
+            } catch (RuntimeException | LinkageError exception) {
+                LOGGER.warn("JEI recipe enumeration failed; keeping the previous index", exception);
+                aborted = true;
+                finished = true;
+                return true;
+            }
+        }
+
+        private <R> CategoryCursor<R> openCategory(IRecipeCategory<R> category) {
+            try {
+                List<R> recipes = recipeManager.createRecipeLookup(category.getRecipeType()).get().toList();
+                rawCount += recipes.size();
+                if (recipes.isEmpty()) {
+                    return null;
+                }
+                String categoryId = categoryId(category);
+                String machineName = category.getTitle().getString();
+                ResourceKey machineIcon = resolveMachineIcon(recipeManager, category, ingredientManager);
+                return new CategoryCursor<>(category, categoryId, machineName, machineIcon,
+                        CRAFTING_GRID_CATEGORY.equals(categoryId), recipes);
+            } catch (RuntimeException | LinkageError exception) {
+                skippedCategories++;
+                LOGGER.debug("Skipping JEI category {} after extraction failure",
+                        categoryId(category), exception);
+                return null;
+            }
+        }
+
+        @Override
+        public boolean isAborted() {
+            return aborted;
+        }
+
+        @Override
+        public List<NormalizedRecipe> results() {
+            return results;
+        }
+
+        @Override
+        public int skippedCategories() {
+            return skippedCategories;
+        }
+
+        @Override
+        public int skippedRecipes() {
+            return skippedRecipes;
+        }
+
+        private static boolean budgetExceeded(long sliceStart, long budgetNanos) {
+            return budgetNanos != Long.MAX_VALUE && System.nanoTime() - sliceStart >= budgetNanos;
+        }
+    }
+
+    private static final class CategoryCursor<R> {
+
+        private final IRecipeCategory<R> category;
+        private final String categoryId;
+        private final String machineName;
+        private final ResourceKey machineIcon;
+        private final boolean craftingGrid;
+        private final List<R> recipes;
+        private int index;
+
+        private CategoryCursor(IRecipeCategory<R> category,
+                               String categoryId,
+                               String machineName,
+                               ResourceKey machineIcon,
+                               boolean craftingGrid,
+                               List<R> recipes) {
+            this.category = category;
+            this.categoryId = categoryId;
+            this.machineName = machineName;
+            this.machineIcon = machineIcon;
+            this.craftingGrid = craftingGrid;
+            this.recipes = recipes;
+        }
+
+        private boolean hasNext() {
+            return index < recipes.size();
+        }
+
+        private void extractNext(CollectionSession session) {
+            R recipe = recipes.get(index++);
+            try {
+                Optional<IRecipeLayoutDrawable<R>> layout = session.recipeManager
+                        .createRecipeLayoutDrawable(category, recipe, session.emptyFocus);
                 if (layout.isEmpty()) {
-                    continue;
+                    return;
                 }
                 IRecipeSlotsView slotsView = layout.get().getRecipeSlotsView();
-                boolean craftingGrid = CRAFTING_GRID_CATEGORY.equals(categoryId);
-                Extraction extraction = extractSlots(slotsView, ingredientManager, craftingGrid, -1, null);
+                Extraction extraction = extractSlots(slotsView, session.ingredientManager, craftingGrid, -1, null);
                 if (extraction.outputs().isEmpty()) {
-                    continue;
+                    return;
                 }
                 String baseId = recipeId(category, recipe, categoryId, machineIcon, extraction);
-                List<Variant> variants = pairedVariants(recipeManager, category, recipe, slotsView,
-                        ingredientManager, focusFactory, craftingGrid);
+                List<Variant> variants = pairedVariants(session.recipeManager, category, recipe, slotsView,
+                        session.ingredientManager, session.focusFactory, craftingGrid);
+                if (variants.isEmpty()) {
+                    variants = selectableOutputVariants(extraction);
+                }
                 if (variants.isEmpty()) {
                     variants = List.of(new Variant(baseId, extraction));
                 } else {
@@ -125,15 +327,15 @@ public final class JeiSourceAdapter {
                     NormalizedRecipe normalized = normalize(variant.id(), categoryId, machineName, machineIcon,
                             recipe, variant.extraction());
                     if (normalized != null) {
-                        results.add(normalized);
+                        session.results.add(normalized);
                     }
                 }
             } catch (RuntimeException | LinkageError exception) {
+                session.skippedRecipes++;
                 LOGGER.debug("Skipping JEI recipe in {} after extraction failure",
                         categoryId, exception);
             }
         }
-        return results;
     }
 
     private static NormalizedRecipe normalize(String recipeId,
@@ -172,7 +374,7 @@ public final class JeiSourceAdapter {
     }
 
     /**
-     * Spec 14 §1: an output slot with several alternatives (tinting, painting) pairs each with an input candidate.
+     * An output slot with several alternatives (tinting, painting) pairs each with an input candidate.
      * For each alternative JEI lays the recipe out focused on it; the input slots that narrow show its pair.
      * Returns one extraction per alternative, with the alternative's canonical id as the variant id, or none when
      * no output slot has several alternatives or when some alternative narrows no input slot (no pairing is
@@ -206,6 +408,13 @@ public final class JeiSourceAdapter {
         if (outputIndex < 0) {
             return List.of();
         }
+        int[] baseCounts = new int[views.size()];
+        for (int i = 0; i < views.size(); i++) {
+            RecipeIngredientRole role = views.get(i).getRole();
+            if (role == RecipeIngredientRole.INPUT || role == RecipeIngredientRole.CATALYST) {
+                baseCounts[i] = candidateCount(views.get(i), ingredientManager);
+            }
+        }
         List<Variant> variants = new ArrayList<>(alternatives.size());
         for (Map.Entry<ResourceKey, ITypedIngredient<?>> alternative : alternatives.entrySet()) {
             IFocusGroup focus = focusFactory.createFocusGroup(
@@ -221,16 +430,55 @@ public final class JeiSourceAdapter {
             }
             boolean narrowed = false;
             for (int i = 0; i < views.size() && !narrowed; i++) {
-                RecipeIngredientRole role = views.get(i).getRole();
-                narrowed = (role == RecipeIngredientRole.INPUT || role == RecipeIngredientRole.CATALYST)
-                        && candidateCount(focusedViews.get(i), ingredientManager)
-                        < candidateCount(views.get(i), ingredientManager);
+                narrowed = baseCounts[i] > 0
+                        && candidateCount(focusedViews.get(i), ingredientManager) < baseCounts[i];
             }
             if (!narrowed) {
                 return List.of();
             }
             variants.add(new Variant(alternative.getKey().canonicalId(),
                     extractSlots(focused, ingredientManager, craftingGrid, outputIndex, alternative.getValue())));
+        }
+        return variants;
+    }
+
+    /**
+     * Chipped-style workbenches advertise a selectable 1-to-1 conversion as a single tag input slot
+     * paired with dozens of individual output slots (all members of that same tag). Treating those
+     * outputs as simultaneous makes the chosen input cancel itself out as a byproduct (zero raw
+     * materials). Splitting into one single-output conversion per selectable member preserves the
+     * true 1-to-1 semantics.
+     */
+    private static List<Variant> selectableOutputVariants(Extraction extraction) {
+        List<OutputSlot> outputs = extraction.outputs();
+        if (outputs.size() < 2) {
+            return List.of();
+        }
+        IngredientSlot onlyConsumed = null;
+        for (IngredientSlot slot : extraction.inputs()) {
+            if (slot.catalyst()) {
+                continue;
+            }
+            if (onlyConsumed != null) {
+                return List.of();
+            }
+            onlyConsumed = slot;
+        }
+        if (onlyConsumed == null || onlyConsumed.candidates().size() < 2) {
+            return List.of();
+        }
+        Set<ResourceKey> candidateSet = new HashSet<>(onlyConsumed.candidates());
+        BigRational consumedAmount = onlyConsumed.effectiveAmountPerCraft(null);
+        for (OutputSlot out : outputs) {
+            if (!candidateSet.contains(out.resource())
+                    || out.expectedAmountPerCraft().compareTo(consumedAmount) > 0) {
+                return List.of();
+            }
+        }
+        List<Variant> variants = new ArrayList<>(outputs.size());
+        for (OutputSlot out : outputs) {
+            variants.add(new Variant(out.resource().canonicalId(),
+                    new Extraction(extraction.inputs(), List.of(out))));
         }
         return variants;
     }
@@ -251,22 +499,22 @@ public final class JeiSourceAdapter {
     private static <R> ResourceKey resolveMachineIcon(IRecipeManager recipeManager,
                                                        IRecipeCategory<R> category,
                                                        IIngredientManager ingredientManager) {
+        String catId = categoryId(category);
         try {
-            Optional<ITypedIngredient<?>> catalyst = recipeManager
-                    .createRecipeCatalystLookup(category.getRecipeType())
+            List<ResourceKey> candidates = new ArrayList<>();
+            recipeManager.createRecipeCatalystLookup(category.getRecipeType())
                     .get()
-                    .findFirst();
-            if (catalyst.isPresent()) {
-                Optional<IngredientKeyMapper.Conversion> conversion =
-                        convertTypedIngredient(catalyst.get(), ingredientManager);
-                if (conversion.isPresent()) {
-                    return conversion.get().key();
-                }
+                    .forEach(typed -> convertTypedIngredient(typed, ingredientManager)
+                            .ifPresent(conversion -> candidates.add(conversion.key())));
+            ResourceKey preferred = com.mekaflow.core.index.RecipeGraphIndex
+                    .selectPreferredMachineIcon(catId, candidates);
+            if (preferred != null) {
+                return preferred;
             }
         } catch (RuntimeException | LinkageError exception) {
-            LOGGER.debug("Unable to resolve a JEI catalyst icon for {}", categoryId(category), exception);
+            LOGGER.debug("Unable to resolve a JEI catalyst icon for {}", catId, exception);
         }
-        return fallbackMachineIcon(categoryId(category), category.getTitle().getString());
+        return fallbackMachineIcon(catId, category.getTitle().getString());
     }
 
     private static ResourceKey fallbackMachineIcon(String categoryId, String machineName) {

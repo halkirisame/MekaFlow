@@ -161,7 +161,7 @@ public final class MachineResourceResolver {
             return null;
         }
         Item item = BuiltInRegistries.ITEM.get(location);
-        if (item == Items.AIR) {
+        if (item == null || item == Items.AIR) {
             return null;
         }
         String name = new ItemStack(item).getHoverName().getString();

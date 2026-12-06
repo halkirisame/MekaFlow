@@ -100,8 +100,13 @@ public final class MekaFlowNetwork {
         }
         List<String> keys = canonicalKeys == null ? List.of() : new ArrayList<>(canonicalKeys);
         int requestId = nextRequestId();
-        CHANNEL.sendToServer(new QueryMeStockPacket(requestId, keys));
-        return requestId;
+        try {
+            CHANNEL.sendToServer(new QueryMeStockPacket(requestId, keys));
+            return requestId;
+        } catch (RuntimeException | LinkageError exception) {
+            LOGGER.warn("Unable to send ME stock query: {}", exception.getMessage());
+            return -1;
+        }
     }
 
     /**

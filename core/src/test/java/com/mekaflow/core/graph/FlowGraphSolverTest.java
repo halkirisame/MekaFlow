@@ -825,4 +825,133 @@ class FlowGraphSolverTest {
         assertEquals("minecraft:iron_nugget", nodeOf(graph, nugget).recipe().recipeId());
         assertEquals(Map.of(ore, BigRational.ONE), graph.summary().netRawMaterials());
     }
+
+    @Test
+    void pinnedLossyFeedbackCycleReportsExternalMakeupInsteadOfFreeResources() {
+        ResourceKey cobble = ResourceKey.item("minecraft:cobblestone", "Cobblestone");
+        ResourceKey redstone = ResourceKey.item("minecraft:redstone", "Redstone");
+        ResourceKey ore = ResourceKey.item("minecraft:redstone_ore", "Redstone Ore");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(crafting("mekanism:processing/redstone/to_ore",
+                        List.of(IngredientSlot.of(redstone, 16), IngredientSlot.of(cobble, 1)), ore, 1))
+                .addRecipe(crafting("mekanism:processing/redstone/from_ore",
+                        List.of(IngredientSlot.of(ore, 1)), redstone, 12))
+                .build();
+
+        // Pinning both ends of the lossy ore<->redstone loop forces a FEEDBACK_CYCLE and must not fabricate redstone for free
+        FlowGraph graph = new FlowGraphSolver(index).solve(ChartConfig.builder(redstone)
+                .targetQuantity(1)
+                .recipeOverride(redstone, "mekanism:processing/redstone/from_ore")
+                .recipeOverride(ore, "mekanism:processing/redstone/to_ore")
+                .build());
+        assertTrue(hasFeedback(graph));
+        // 1 craft makes 12 redstone while consuming 16 -> need 16 - (12 - 1) = 5 external redstone
+        assertEquals(BigRational.of(5), graph.summary().netRawMaterials().get(redstone));
+        assertTrue(graph.summary().warnings().stream().anyMatch(w -> w.contains("external supply required")));
+    }
+
+    @Test
+    void batchFluidsProcessContinuouslyWhileItemsRoundUp() {
+        ResourceKey water = ResourceKey.fluid("minecraft:water", "Water");
+        ResourceKey brine = ResourceKey.fluid("mekanism:brine", "Brine");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(new NormalizedRecipe("mekanism:evap", "mekanism:evap", "Evap", null,
+                        List.of(IngredientSlot.of(water, 1000)), List.of(OutputSlot.of(brine, 1000)),
+                        mekanismSpec(100, 10, false), "mekanism", 10))
+                .build();
+
+        FlowGraph batch = new FlowGraphSolver(index).solve(ChartConfig.builder(brine).targetQuantity(1500).build());
+        assertEquals(BigRational.of(3, 2), batch.rootNode().craftCount());
+        assertEquals(BigRational.of(1500), batch.summary().netRawMaterials().get(water));
+        assertFalse(batch.summary().surplusByproducts().containsKey(brine));
+    }
+
+    @Test
+    void batchFluidRecipeWithItemInputRoundsUpToWholeItemCrafts() {
+        ResourceKey berry = ResourceKey.item("test:berry", "Berry");
+        ResourceKey paste = ResourceKey.fluid("test:paste", "Paste");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(new NormalizedRecipe("test:liquify", "mekanism:liquifier", "Liquifier", null,
+                        List.of(IngredientSlot.of(berry, 1)), List.of(OutputSlot.of(paste, 200)),
+                        mekanismSpec(100, 10, false), "mekanism", 10))
+                .build();
+
+        FlowGraph batch = new FlowGraphSolver(index).solve(ChartConfig.builder(paste).targetQuantity(25).build());
+        assertEquals(BigRational.ONE, batch.rootNode().craftCount());
+        assertEquals(BigRational.ONE, batch.summary().netRawMaterials().get(berry));
+        assertEquals(BigRational.of(175), batch.summary().surplusByproducts().get(paste));
+    }
+
+    @Test
+    void instantProcessRequiresZeroMachinesInBatchMode() {
+        ResourceKey log = ResourceKey.item("minecraft:oak_log", "Oak Log");
+        ResourceKey planks = ResourceKey.item("minecraft:oak_planks", "Oak Planks");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(crafting("minecraft:oak_planks", List.of(IngredientSlot.of(log, 1)), planks, 4))
+                .build();
+
+        FlowGraph batch = new FlowGraphSolver(index).solve(ChartConfig.builder(planks).targetQuantity(4).build());
+        assertEquals(BigRational.ZERO, batch.rootNode().machinesExact());
+        assertTrue(batch.summary().requiredMachines().isEmpty());
+    }
+
+    @Test
+    void stockDiffPrefersInStockTagCandidateOverZeroStockDefault() {
+        ResourceKey oak = ResourceKey.item("minecraft:oak_planks", "Oak Planks");
+        ResourceKey birch = ResourceKey.item("minecraft:birch_planks", "Birch Planks");
+        ResourceKey stick = ResourceKey.item("minecraft:stick", "Stick");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(crafting("minecraft:stick",
+                        List.of(IngredientSlot.tag("minecraft:planks", List.of(oak, birch), BigRational.of(2))),
+                        stick, 4))
+                .build();
+
+        FlowGraph withStock = new FlowGraphSolver(index).solve(
+                ChartConfig.builder(stick).targetQuantity(4).stockDiffEnabled(true).build(),
+                Map.of(birch, BigRational.of(10)));
+        assertEquals(BigRational.of(2), withStock.summary().consumedStock().get(birch));
+        assertTrue(withStock.summary().netRawMaterials().isEmpty());
+    }
+
+    @Test
+    void treeExpandedUsesPathBasedStableNodeIdsForOverrides() {
+        ResourceKey raw = ResourceKey.item("test:raw", "Raw");
+        ResourceKey mid = ResourceKey.item("test:mid", "Mid");
+        ResourceKey root = ResourceKey.item("test:root", "Root");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(new NormalizedRecipe("r:mid", "mekanism:enriching", "Enricher", null,
+                        List.of(IngredientSlot.of(raw, 1)), List.of(OutputSlot.of(mid, 1)),
+                        mekanismSpec(200, 20, false), "mekanism", 10))
+                .addRecipe(crafting("r:root", List.of(IngredientSlot.of(mid, 1)), root, 1))
+                .build();
+
+        String expectedMidId = root.canonicalId() + ">" + mid.canonicalId();
+        FlowGraph graph = new FlowGraphSolver(index).solve(ChartConfig.builder(root)
+                .graphMode(GraphMode.TREE_EXPANDED)
+                .nodeOverride(expectedMidId, new NodeOverride(MachineTier.MEK_ULTIMATE.id(), Map.of(), false, null, null))
+                .build());
+        assertNotNull(graph.nodes().get(expectedMidId));
+        assertEquals(MachineTier.MEK_ULTIMATE, graph.nodes().get(expectedMidId).appliedTier());
+    }
+
+    @Test
+    void consumerChainDemandMatchesSolverX1LoopClassification() {
+        ResourceKey log = ResourceKey.item("minecraft:oak_log", "Oak Log");
+        ResourceKey table = ResourceKey.item("minecraft:crafting_table", "Crafting Table");
+        ResourceKey white = ResourceKey.item("minecraft:white_wool", "White Wool");
+        ResourceKey string = ResourceKey.item("minecraft:string", "String");
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(crafting("minecraft:crafting_table", List.of(IngredientSlot.of(log, 1)), table, 1))
+                .addRecipe(craft("minecraft:white_wool", table,
+                        List.of(IngredientSlot.of(string, 4)), List.of(OutputSlot.of(white, 1)), 10))
+                .addRecipe(craft("test:squeeze", table,
+                        List.of(IngredientSlot.of(white, 1)), List.of(OutputSlot.of(string, 2)), 10))
+                .build();
+
+        FlowGraph graph = new FlowGraphSolver(index).solve(ChartConfig.builder(white).targetQuantity(1).build());
+        Map<ResourceKey, BigRational> demand = graph.consumerChainDemand(string.canonicalId());
+        assertEquals(BigRational.of(4), demand.get(white));
+        var ranked = index.rankCandidates(string, demand, RecipeTierPolicy.STANDARD);
+        assertEquals(com.mekaflow.core.index.RecipeCandidate.LoopStatus.CONVERSION, ranked.get(0).loop());
+    }
 }

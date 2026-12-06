@@ -52,6 +52,9 @@ public final class SvgChartExporter {
         svg.append("    <marker id=\"arrow-loop\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\">\n");
         svg.append("      <path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#e0af68\"/>\n");
         svg.append("    </marker>\n");
+        svg.append("    <marker id=\"arrow-catalyst\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\">\n");
+        svg.append("      <path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#bb9af7\"/>\n");
+        svg.append("    </marker>\n");
         svg.append("    <marker id=\"arrow-deriv\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\">\n");
         svg.append("      <path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#9ece6a\"/>\n");
         svg.append("    </marker>\n");
@@ -148,6 +151,7 @@ public final class SvgChartExporter {
         } else if (edge.kind() == EdgeKind.CATALYST_LINK) {
             stroke = "#bb9af7";
             dash = " stroke-dasharray=\"3,3\"";
+            marker = "url(#arrow-catalyst)";
         } else if (edge.kind() == EdgeKind.DERIVATIVE_FLOW) {
             stroke = "#9ece6a";
             marker = "url(#arrow-deriv)";
@@ -181,15 +185,32 @@ public final class SvgChartExporter {
                 d, stroke, dash, marker));
 
         if (edge.flowAmount().isPositive()) {
-            Point2D p1 = pts.get(1);
-            Point2D p2 = pts.get(pts.size() - 2);
-            double lx = (p1.x() + p2.x()) / 2.0d;
-            double ly = (p1.y() + p2.y()) / 2.0d - 4.0d;
+            Point2D mid = edgeLabelAnchor(pts);
+            double lx = mid.x();
+            double ly = mid.y() - 4.0d;
             String label = formatAmount(edge.resource(), edge.flowAmount());
             svg.append(String.format(Locale.ROOT,
                     "    <text x=\"%.1f\" y=\"%.1f\" text-anchor=\"middle\" fill=\"#a9b1d6\" font-family=\"Segoe UI, sans-serif\" font-size=\"10\">%s</text>\n",
                     lx, ly, escapeXml(label)));
         }
+    }
+
+    /** Midpoint of the middle cubic Bezier segment so long routed edges keep their label on the curve. */
+    private static Point2D edgeLabelAnchor(List<Point2D> pts) {
+        if (pts.size() >= 4 && (pts.size() - 1) % 3 == 0) {
+            int segments = (pts.size() - 1) / 3;
+            int base = (segments / 2) * 3;
+            Point2D p0 = pts.get(base);
+            Point2D p1 = pts.get(base + 1);
+            Point2D p2 = pts.get(base + 2);
+            Point2D p3 = pts.get(base + 3);
+            double x = (p0.x() + 3.0d * p1.x() + 3.0d * p2.x() + p3.x()) / 8.0d;
+            double y = (p0.y() + 3.0d * p1.y() + 3.0d * p2.y() + p3.y()) / 8.0d;
+            return new Point2D(x, y);
+        }
+        Point2D p1 = pts.get(1);
+        Point2D p2 = pts.get(pts.size() - 2);
+        return new Point2D((p1.x() + p2.x()) / 2.0d, (p1.y() + p2.y()) / 2.0d);
     }
 
     private static void renderNode(StringBuilder svg, FlowNode node, NodeLayout nl, boolean isRoot) {
@@ -244,13 +265,14 @@ public final class SvgChartExporter {
         // Line 3: Machine / FE / Duration
         String line3 = "";
         if (node.recipe() != null && node.kind() == NodeKind.PRODUCTION) {
-            String tierLabel = node.appliedTier() != null ? node.appliedTier().displayName() : "";
-            String mach = node.recipe().machineDisplayName();
-            line3 = truncate(mach, 15) + " x" + node.machinesCeiling()
-                    + " | " + QuantityFormatter.formatEnergyPerTick(node.activeFePerTick());
-            if (!tierLabel.isEmpty() && !"Normal".equals(tierLabel)) {
-                line3 = truncate(tierLabel, 10) + " x" + node.machinesCeiling()
+            boolean customTier = node.appliedTier() != null
+                    && !com.mekaflow.core.model.MachineTier.NORMAL.id().equals(node.appliedTier().id());
+            if (customTier) {
+                line3 = truncate(node.appliedTier().displayName(), 10) + " x" + node.machinesCeiling()
                         + " | " + QuantityFormatter.formatDurationTicks(node.nodeDurationTicks());
+            } else {
+                line3 = truncate(node.recipe().machineDisplayName(), 15) + " x" + node.machinesCeiling()
+                        + " | " + QuantityFormatter.formatEnergyPerTick(node.activeFePerTick());
             }
         } else if (node.kind() == NodeKind.RAW_MATERIAL) {
             line3 = node.stoppedByUser() ? "Pinned Raw" : (node.truncatedByDepth() ? "Depth Limit (+)" : "Raw Input");

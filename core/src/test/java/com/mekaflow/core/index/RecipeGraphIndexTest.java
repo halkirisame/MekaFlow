@@ -1014,4 +1014,399 @@ class RecipeGraphIndexTest {
         assertEquals(RecipeSelection.Outcome.FEEDBACK_LOOP,
                 index.selectRecipe(string, Map.of(wool, BigRational.ONE), Map.of(), RecipeTierPolicy.STANDARD).outcome());
     }
+
+    @Test
+    void multipleOutputSlotsForSameResourceDoNotDuplicateProducer() {
+        ResourceKey ore = ResourceKey.item("minecraft:raw_iron", "Raw Iron");
+        ResourceKey dust = ResourceKey.item("mekanism:dust_iron", "Iron Dust");
+        NormalizedRecipe bonusRecipe = recipe("test:double_output", null,
+                List.of(IngredientSlot.of(ore, 1)),
+                List.of(OutputSlot.of(dust, 1), OutputSlot.withChance(dust, BigRational.ONE, BigRational.of(1, 2))));
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder().addRecipe(bonusRecipe).build();
+        assertEquals(1, index.producersOf(dust).size());
+        assertEquals(1, index.assessCandidates(dust, Set.of()).size());
+    }
+
+    @Test
+    void unwrappingStaysBehindAdvancedByproductUnderBothPolicies() {
+        ResourceKey target = ResourceKey.item("test:fluid_item", "Essence");
+        ResourceKey tank = ResourceKey.item("test:tank", "Tank");
+        ResourceKey raw = ResourceKey.item("test:raw", "Raw");
+        ResourceKey other1 = ResourceKey.item("test:other1", "Other 1");
+        ResourceKey other2 = ResourceKey.item("test:other2", "Other 2");
+        ResourceKey deepMachine = ResourceKey.item("test:deep_machine", "Deep Machine");
+        ResourceKey s1 = ResourceKey.item("test:s1", "Step 1");
+        ResourceKey s2 = ResourceKey.item("test:s2", "Step 2");
+        ResourceKey s3 = ResourceKey.item("test:s3", "Step 3");
+        ResourceKey s4 = ResourceKey.item("test:s4", "Step 4");
+
+        // Make deepMachine require 5 steps so byproduct recipe is classified ADVANCED vs shallow unwrapping
+        NormalizedRecipe unwrap = recipe("test:unwrap", null,
+                List.of(IngredientSlot.of(tank, 1)),
+                List.of(OutputSlot.of(target, 1), OutputSlot.of(tank, 1)));
+        NormalizedRecipe byproduct = recipe("test:deep_byproduct", deepMachine,
+                List.of(IngredientSlot.of(raw, 1)),
+                List.of(OutputSlot.of(other1, 1), OutputSlot.of(other2, 1), OutputSlot.of(target, 1)));
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("test:m1", null, List.of(IngredientSlot.of(raw, 1)), List.of(OutputSlot.of(s1, 1))))
+                .addRecipe(recipe("test:m2", null, List.of(IngredientSlot.of(s1, 1)), List.of(OutputSlot.of(s2, 1))))
+                .addRecipe(recipe("test:m3", null, List.of(IngredientSlot.of(s2, 1)), List.of(OutputSlot.of(s3, 1))))
+                .addRecipe(recipe("test:m4", null, List.of(IngredientSlot.of(s3, 1)), List.of(OutputSlot.of(s4, 1))))
+                .addRecipe(recipe("test:m5", null, List.of(IngredientSlot.of(s4, 1)), List.of(OutputSlot.of(deepMachine, 1))))
+                .addRecipe(unwrap)
+                .addRecipe(byproduct)
+                .build();
+
+        assertEquals("test:deep_byproduct",
+                index.selectRecipe(target, Set.of(), Map.of(), RecipeTierPolicy.ALLOW_SHORTCUT)
+                        .recipe().orElseThrow().recipeId());
+    }
+
+    @Test
+    void trivialSelfLoopIgnoresCatalystsAndRespectsPreferredTagCandidate() {
+        ResourceKey mold = ResourceKey.item("test:mold", "Mold");
+        ResourceKey gem = ResourceKey.item("test:gem", "Gem");
+        ResourceKey rawGem = ResourceKey.item("minecraft:diamond", "Diamond");
+        NormalizedRecipe catalystLoop = recipe("test:catalyst_loop", null,
+                List.of(IngredientSlot.of(gem, 1), IngredientSlot.catalystOf(mold)),
+                List.of(OutputSlot.of(gem, 1)));
+        NormalizedRecipe tagRecipe = recipe("test:tag_recipe", null,
+                List.of(IngredientSlot.tag("test:gems", List.of(rawGem, gem), BigRational.ONE)),
+                List.of(OutputSlot.of(gem, 1)));
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(catalystLoop)
+                .addRecipe(tagRecipe)
+                .build();
+        assertEquals("test:tag_recipe", index.selectBestRecipe(gem, Set.of(), Map.of()).orElseThrow().recipeId());
+    }
+
+    /**
+     * The ethene shape: rotary condensentrator (level 3) converts gas <-> liquid, Create drains creative tanks
+     * and buckets (level 2), while the only real synthesis is the pressurized reaction chamber (level 6, three
+     * steps deeper than the rotary condensentrator). Both STANDARD and ALLOW_SHORTCUT must select the PRC for
+     * ethene and condensation for liquid ethene, never falling into the creative fluid tank drain.
+     */
+    @Test
+    void etheneSelectsPressurizedReactionChamberOverRotaryAndCreativeTank() {
+        ResourceKey ethene = ResourceKey.chemical("mekanism:ethene", "Ethene");
+        ResourceKey liquidEthene = ResourceKey.fluid("mekanism:ethene", "Liquid Ethene");
+        ResourceKey etheneBucket = ResourceKey.item("mekanism:ethene_bucket", "Ethene Bucket");
+        ResourceKey bucket = ResourceKey.item("minecraft:bucket", "Bucket");
+        ResourceKey creativeTank = ResourceKey.item("mekanism:creative_fluid_tank", "Creative Fluid Tank");
+        ResourceKey water = ResourceKey.fluid("minecraft:water", "Water");
+        ResourceKey hydrogen = ResourceKey.chemical("mekanism:hydrogen", "Hydrogen");
+        ResourceKey bioFuel = ResourceKey.item("mekanism:bio_fuel", "Bio Fuel");
+        ResourceKey substrate = ResourceKey.item("mekanism:substrate", "Substrate");
+
+        // Machine depth ladder: raw (0) -> m1 (1) -> itemDrain (2) -> rotary (3) -> m4 (4) -> m5 (5) -> prc (6)
+        ResourceKey raw = ResourceKey.item("test:raw", "Raw");
+        ResourceKey m1 = ResourceKey.item("test:m1", "Step 1");
+        ResourceKey itemDrain = ResourceKey.item("create:item_drain", "Item Drain");
+        ResourceKey spout = ResourceKey.item("create:spout", "Spout");
+        ResourceKey rotary = ResourceKey.item("mekanism:rotary_condensentrator", "Rotary Condensentrator");
+        ResourceKey m4 = ResourceKey.item("test:m4", "Step 4");
+        ResourceKey m5 = ResourceKey.item("test:m5", "Step 5");
+        ResourceKey prc = ResourceKey.item("mekanism:pressurized_reaction_chamber", "Pressurized Reaction Chamber");
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("minecraft:bucket", null, List.of(IngredientSlot.of(IRON, 3)), List.of(OutputSlot.of(bucket, 1))))
+                .addRecipe(recipe("test:m1", null, List.of(IngredientSlot.of(raw, 1)), List.of(OutputSlot.of(m1, 1))))
+                .addRecipe(recipe("create:item_drain", null, List.of(IngredientSlot.of(m1, 1)), List.of(OutputSlot.of(itemDrain, 1))))
+                .addRecipe(recipe("create:spout", null, List.of(IngredientSlot.of(m1, 1)), List.of(OutputSlot.of(spout, 1))))
+                .addRecipe(recipe("mekanism:rotary_condensentrator", null, List.of(IngredientSlot.of(itemDrain, 1)), List.of(OutputSlot.of(rotary, 1))))
+                .addRecipe(recipe("test:m4", null, List.of(IngredientSlot.of(rotary, 1)), List.of(OutputSlot.of(m4, 1))))
+                .addRecipe(recipe("test:m5", null, List.of(IngredientSlot.of(m4, 1)), List.of(OutputSlot.of(m5, 1))))
+                .addRecipe(recipe("mekanism:pressurized_reaction_chamber", null, List.of(IngredientSlot.of(m5, 1)), List.of(OutputSlot.of(prc, 1))))
+                .addRecipe(recipe("mekanism:/condensentrating/rotary/ethene", rotary,
+                        List.of(IngredientSlot.of(ethene, 1)), List.of(OutputSlot.of(liquidEthene, 1))))
+                .addRecipe(recipe("mekanism:/decondensentrating/rotary/ethene", rotary,
+                        List.of(IngredientSlot.of(liquidEthene, 1)), List.of(OutputSlot.of(ethene, 1))))
+                .addRecipe(recipe("create:empty_mekanism_creative_fluid_tank_of_mekanism_ethene", itemDrain,
+                        List.of(IngredientSlot.of(creativeTank, 1)),
+                        List.of(OutputSlot.of(liquidEthene, 1000), OutputSlot.of(creativeTank, 1))))
+                .addRecipe(recipe("create:empty_mekanism_ethene_bucket_of_mekanism_ethene", itemDrain,
+                        List.of(IngredientSlot.of(etheneBucket, 1)),
+                        List.of(OutputSlot.of(liquidEthene, 1000), OutputSlot.of(bucket, 1))))
+                .addRecipe(recipe("create:fill_minecraft_bucket_with_mekanism_ethene", spout,
+                        List.of(IngredientSlot.of(bucket, 1), IngredientSlot.of(liquidEthene, 1000)),
+                        List.of(OutputSlot.of(etheneBucket, 1))))
+                .addRecipe(recipe("mekanism:reaction/substrate/water_hydrogen", prc,
+                        List.of(IngredientSlot.of(water, 10), IngredientSlot.of(hydrogen, 100), IngredientSlot.of(bioFuel, 2)),
+                        List.of(OutputSlot.of(substrate, 1), OutputSlot.of(ethene, 100))))
+                .build();
+
+        assertEquals(3, index.machineLevel(index.findRecipeById("mekanism:/decondensentrating/rotary/ethene").orElseThrow()).orElseThrow());
+        assertEquals(6, index.machineLevel(index.findRecipeById("mekanism:reaction/substrate/water_hydrogen").orElseThrow()).orElseThrow());
+
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("mekanism:reaction/substrate/water_hydrogen",
+                    index.selectRecipe(ethene, Set.of(), Map.of(), policy).recipe().orElseThrow().recipeId(),
+                    policy.name());
+            assertEquals("mekanism:/condensentrating/rotary/ethene",
+                    index.selectRecipe(liquidEthene, Set.of(), Map.of(), policy).recipe().orElseThrow().recipeId(),
+                    policy.name());
+        }
+        // Pinned creative tank or rotary evaporation still works if explicitly requested
+        assertEquals("mekanism:/decondensentrating/rotary/ethene",
+                index.selectRecipe(ethene, Set.of(),
+                        Map.of(ethene, "mekanism:/decondensentrating/rotary/ethene"), RecipeTierPolicy.STANDARD)
+                        .recipe().orElseThrow().recipeId());
+    }
+
+    @Test
+    void rawFluidWithCreativeTankDrainIsTreatedAsRawNotCreativeTank() {
+        ResourceKey heavyWater = ResourceKey.fluid("mekanism:heavy_water", "Heavy Water");
+        ResourceKey heavyBucket = ResourceKey.item("mekanism:heavy_water_bucket", "Heavy Water Bucket");
+        ResourceKey bucket = ResourceKey.item("minecraft:bucket", "Bucket");
+        ResourceKey milk = ResourceKey.fluid("minecraft:milk", "Milk");
+        ResourceKey creativeTank = ResourceKey.item("mekanism:creative_fluid_tank", "Creative Fluid Tank");
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("minecraft:bucket", null, List.of(IngredientSlot.of(IRON, 3)), List.of(OutputSlot.of(bucket, 1))))
+                .addRecipe(recipe("create:empty_creative_tank_of_heavy_water", null,
+                        List.of(IngredientSlot.of(creativeTank, 1)),
+                        List.of(OutputSlot.of(heavyWater, 1000), OutputSlot.of(creativeTank, 1))))
+                .addRecipe(recipe("create:empty_heavy_water_bucket", null,
+                        List.of(IngredientSlot.of(heavyBucket, 1)),
+                        List.of(OutputSlot.of(heavyWater, 1000), OutputSlot.of(bucket, 1))))
+                .addRecipe(recipe("create:fill_heavy_water_bucket", null,
+                        List.of(IngredientSlot.of(bucket, 1), IngredientSlot.of(heavyWater, 1000)),
+                        List.of(OutputSlot.of(heavyBucket, 1))))
+                .addRecipe(recipe("create:empty_creative_tank_of_milk", null,
+                        List.of(IngredientSlot.of(creativeTank, 1)),
+                        List.of(OutputSlot.of(milk, 1000), OutputSlot.of(creativeTank, 1))))
+                .build();
+
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals(RecipeSelection.Outcome.CONVERSION_LOOP,
+                    index.selectRecipe(heavyWater, Set.of(), Map.of(), policy).outcome(), policy.name());
+            assertEquals(RecipeSelection.Outcome.NO_PRODUCER,
+                    index.selectRecipe(milk, Set.of(), Map.of(), policy).outcome(), policy.name());
+        }
+        // Sole creative tank drain can still be pinned explicitly
+        assertEquals("create:empty_creative_tank_of_milk",
+                index.selectRecipe(milk, Set.of(),
+                        Map.of(milk, "create:empty_creative_tank_of_milk"), RecipeTierPolicy.STANDARD)
+                        .recipe().orElseThrow().recipeId());
+    }
+
+    @Test
+    void fluidWithShallowBucketDrainStillSelectsDeepRealProducer() {
+        ResourceKey fuel = ResourceKey.fluid("test:fuel", "Fuel");
+        ResourceKey fuelBucket = ResourceKey.item("test:fuel_bucket", "Fuel Bucket");
+        ResourceKey bucket = ResourceKey.item("minecraft:bucket", "Bucket");
+        ResourceKey crude = ResourceKey.fluid("test:crude", "Crude");
+        ResourceKey raw = ResourceKey.item("test:raw", "Raw");
+        ResourceKey s1 = ResourceKey.item("test:s1", "Step 1");
+        ResourceKey drain = ResourceKey.item("create:item_drain", "Item Drain");
+        ResourceKey s3 = ResourceKey.item("test:s3", "Step 3");
+        ResourceKey s4 = ResourceKey.item("test:s4", "Step 4");
+        ResourceKey refinery = ResourceKey.item("test:refinery", "Refinery");
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("minecraft:bucket", null, List.of(IngredientSlot.of(IRON, 3)), List.of(OutputSlot.of(bucket, 1))))
+                .addRecipe(recipe("test:s1", null, List.of(IngredientSlot.of(raw, 1)), List.of(OutputSlot.of(s1, 1))))
+                .addRecipe(recipe("create:item_drain", null, List.of(IngredientSlot.of(s1, 1)), List.of(OutputSlot.of(drain, 1))))
+                .addRecipe(recipe("test:s3", null, List.of(IngredientSlot.of(drain, 1)), List.of(OutputSlot.of(s3, 1))))
+                .addRecipe(recipe("test:s4", null, List.of(IngredientSlot.of(s3, 1)), List.of(OutputSlot.of(s4, 1))))
+                .addRecipe(recipe("test:refinery", null, List.of(IngredientSlot.of(s4, 1)), List.of(OutputSlot.of(refinery, 1))))
+                .addRecipe(recipe("create:drain_fuel_bucket", drain,
+                        List.of(IngredientSlot.of(fuelBucket, 1)),
+                        List.of(OutputSlot.of(fuel, 1000), OutputSlot.of(bucket, 1))))
+                .addRecipe(recipe("create:fill_fuel_bucket", drain,
+                        List.of(IngredientSlot.of(bucket, 1), IngredientSlot.of(fuel, 1000)),
+                        List.of(OutputSlot.of(fuelBucket, 1))))
+                .addRecipe(recipe("test:refine_fuel", refinery,
+                        List.of(IngredientSlot.of(crude, 100)),
+                        List.of(OutputSlot.of(fuel, 100))))
+                .build();
+
+        for (RecipeTierPolicy policy : RecipeTierPolicy.values()) {
+            assertEquals("test:refine_fuel",
+                    index.selectRecipe(fuel, Set.of(), Map.of(), policy).recipe().orElseThrow().recipeId(),
+                    policy.name());
+        }
+    }
+
+    @Test
+    void soleNonAmbiguousItemUnwrappingRecipeIsKept() {
+        ResourceKey obsidian = ResourceKey.item("minecraft:obsidian", "Obsidian");
+        ResourceKey powdered = ResourceKey.item("create:powdered_obsidian", "Powdered Obsidian");
+        // Simulates JEI dropping the 75% secondary chance on Create's obsidian crushing recipe
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("create:crushing/obsidian", null,
+                        List.of(IngredientSlot.of(obsidian, 1)),
+                        List.of(OutputSlot.of(powdered, 1), OutputSlot.of(obsidian, 1))))
+                .build();
+
+        assertEquals("create:crushing/obsidian",
+                index.selectRecipe(powdered, Set.of(), Map.of(), RecipeTierPolicy.STANDARD)
+                        .recipe().orElseThrow().recipeId());
+    }
+
+    @Test
+    void differentCategoriesSharingRecipeIdKeepBothDeterministically() {
+        ResourceKey log = ResourceKey.item("minecraft:oak_log", "Oak Log");
+        ResourceKey charcoal = ResourceKey.item("minecraft:charcoal", "Charcoal");
+        ResourceKey furnace = ResourceKey.item("minecraft:furnace", "Furnace");
+        ResourceKey ameSmelter = ResourceKey.item("astral_mekanism:essential_energized_smelter", "Essential Smelter");
+
+        NormalizedRecipe ameFirst = new NormalizedRecipe(
+                "minecraft:charcoal", "astral_mekanism:essential_smelter", "Essential Smelter", ameSmelter,
+                List.of(IngredientSlot.of(log, 1)), List.of(OutputSlot.of(charcoal, 1)),
+                ProcessSpec.simple(BigRational.of(100), BigRational.of(20), AccuracyLevel.CONFIG_DERIVED),
+                "jei", 10);
+        NormalizedRecipe vanillaSecond = new NormalizedRecipe(
+                "minecraft:charcoal", "minecraft:furnace", "Furnace", furnace,
+                List.of(IngredientSlot.of(log, 1)), List.of(OutputSlot.of(charcoal, 1)),
+                ProcessSpec.simple(BigRational.of(200), BigRational.ZERO, AccuracyLevel.EXACT),
+                "jei", 10);
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(ameFirst)
+                .addRecipe(vanillaSecond)
+                .build();
+
+        assertEquals(2, index.producersOf(charcoal).size());
+        assertEquals("minecraft:furnace", index.findRecipeById("minecraft:charcoal").orElseThrow().categoryId());
+        assertEquals("astral_mekanism:essential_smelter",
+                index.findRecipeById("minecraft:charcoal@astral_mekanism:essential_smelter").orElseThrow().categoryId());
+    }
+
+    @Test
+    void selectPreferredMachineIconPrefersNativeBaseMachineOverAddonUpgrade() {
+        ResourceKey enchanted = ResourceKey.item("astral_mekanism:enchanted_enrichment_chamber", "Enchanted Enricher");
+        ResourceKey nativeBase = ResourceKey.item("mekanism:enrichment_chamber", "Enrichment Chamber");
+        ResourceKey ultimate = ResourceKey.item("mekanism:ultimate_enriching_factory", "Ultimate Enriching Factory");
+        assertEquals(nativeBase, RecipeGraphIndex.selectPreferredMachineIcon(
+                "mekanism:enrichment_chamber", List.of(enchanted, ultimate, nativeBase)));
+
+        ResourceKey bpUpgrade = ResourceKey.item("sophisticatedbackpacks:chipped/botanist_workbench_upgrade", "Upgrade");
+        ResourceKey chippedBench = ResourceKey.item("chipped:botanist_workbench", "Botanist Workbench");
+        assertEquals(chippedBench, RecipeGraphIndex.selectPreferredMachineIcon(
+                "chipped:workbench", List.of(bpUpgrade, chippedBench)));
+    }
+
+    @Test
+    void selectableMultiOutputConversionSplitsIntoOneToOneWithoutZeroRawMaterials() {
+        ResourceKey barrel = ResourceKey.item("minecraft:barrel", "Barrel");
+        ResourceKey acaciaBarrel = ResourceKey.item("chipped:acacia_barrel", "Acacia Barrel");
+        ResourceKey birchBarrel = ResourceKey.item("chipped:birch_barrel", "Birch Barrel");
+        ResourceKey plank = ResourceKey.item("minecraft:oak_planks", "Oak Planks");
+
+        NormalizedRecipe chippedBench = new NormalizedRecipe(
+                "jei:chipped:workbench#deadbeef", "chipped:workbench", "Workbench", null,
+                List.of(IngredientSlot.tag("chipped:barrel", List.of(barrel, acaciaBarrel, birchBarrel), BigRational.ONE)),
+                List.of(OutputSlot.of(barrel, 1), OutputSlot.of(acaciaBarrel, 1), OutputSlot.of(birchBarrel, 1)),
+                ProcessSpec.unknown(), "jei", 10);
+        NormalizedRecipe craftBarrel = new NormalizedRecipe(
+                "minecraft:barrel", "minecraft:crafting", "Crafting", null,
+                List.of(IngredientSlot.of(plank, 6)), List.of(OutputSlot.of(barrel, 1)),
+                ProcessSpec.instant(), "jei", 10);
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(chippedBench)
+                .addRecipe(craftBarrel)
+                .build();
+
+        com.mekaflow.core.graph.FlowGraph graph = new com.mekaflow.core.graph.FlowGraphSolver(index)
+                .solve(com.mekaflow.core.graph.ChartConfig.builder(acaciaBarrel).targetQuantity(1).build());
+        assertEquals(BigRational.of(6), graph.summary().netRawMaterials().get(plank));
+        assertTrue(graph.summary().surplusByproducts().isEmpty());
+    }
+
+    @Test
+    void shallowAmbiguousOrByproductDoesNotPushDeepRealRecipeToFarDeeper() {
+        ResourceKey raw = ResourceKey.item("test:raw", "Raw");
+        ResourceKey scroll = ResourceKey.item("test:scroll", "Scroll");
+        ResourceKey inkA = ResourceKey.item("test:ink_a", "Ink A");
+        ResourceKey inkB = ResourceKey.item("test:ink_b", "Ink B");
+        ResourceKey cauldron = ResourceKey.item("test:cauldron", "Cauldron");
+        ResourceKey s1 = ResourceKey.item("test:s1", "S1");
+        ResourceKey s2 = ResourceKey.item("test:s2", "S2");
+        ResourceKey s3 = ResourceKey.item("test:s3", "S3");
+        ResourceKey deepLab = ResourceKey.item("test:deep_lab", "Deep Lab");
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("test:cauldron", null, List.of(IngredientSlot.of(raw, 1)), List.of(OutputSlot.of(cauldron, 1))))
+                .addRecipe(recipe("test:s1", null, List.of(IngredientSlot.of(raw, 1)), List.of(OutputSlot.of(s1, 1))))
+                .addRecipe(recipe("test:s2", null, List.of(IngredientSlot.of(s1, 1)), List.of(OutputSlot.of(s2, 1))))
+                .addRecipe(recipe("test:s3", null, List.of(IngredientSlot.of(s2, 1)), List.of(OutputSlot.of(s3, 1))))
+                .addRecipe(recipe("test:deep_lab", null, List.of(IngredientSlot.of(s3, 1)), List.of(OutputSlot.of(deepLab, 1))))
+                // Two ambiguous scroll-melting recipes in shallow cauldron (level 1)
+                .addRecipe(new NormalizedRecipe("test:melt_a", "test:cauldron_cat", "Cauldron", cauldron,
+                        List.of(IngredientSlot.of(scroll, 1)), List.of(OutputSlot.of(inkA, 1)),
+                        ProcessSpec.unknown(), "jei", 10))
+                .addRecipe(new NormalizedRecipe("test:melt_b", "test:cauldron_cat", "Cauldron", cauldron,
+                        List.of(IngredientSlot.of(scroll, 1)), List.of(OutputSlot.of(inkB, 1)),
+                        ProcessSpec.unknown(), "jei", 10))
+                // Real synthesis in deep lab (level 4, gap 3 vs cauldron)
+                .addRecipe(new NormalizedRecipe("test:synth_a", "test:lab_cat", "Deep Lab", deepLab,
+                        List.of(IngredientSlot.of(raw, 2)), List.of(OutputSlot.of(inkA, 1)),
+                        ProcessSpec.unknown(), "jei", 10))
+                .build();
+
+        assertEquals("test:synth_a",
+                index.selectRecipe(inkA, Set.of(), Map.of(), RecipeTierPolicy.STANDARD)
+                        .recipe().orElseThrow().recipeId());
+    }
+
+    @Test
+    void crossAdapterDedupMergesJeiAndEmiPreservingRealMachineIcon() {
+        ResourceKey in = ResourceKey.item("test:in", "In");
+        ResourceKey out = ResourceKey.item("test:out", "Out");
+        ResourceKey realMach = ResourceKey.item("test:crusher", "Crusher");
+        ResourceKey fallbackMach = new ResourceKey(com.mekaflow.core.model.ResourceKind.CUSTOM, "test:crush", "", "Crush");
+
+        NormalizedRecipe jei = new NormalizedRecipe(
+                "jei:test:crush#11111111", "test:crush", "Crusher", realMach,
+                List.of(IngredientSlot.of(in, 1)), List.of(OutputSlot.of(out, 1)),
+                ProcessSpec.unknown(), "jei", 10);
+        NormalizedRecipe emi = new NormalizedRecipe(
+                "emi:test:crush#22222222", "test:crush", "Crusher", fallbackMach,
+                List.of(IngredientSlot.of(in, 1)),
+                List.of(OutputSlot.withChance(out, BigRational.ONE, BigRational.of(1, 2))),
+                ProcessSpec.simple(BigRational.of(100), BigRational.of(10), AccuracyLevel.CONFIG_DERIVED),
+                "emi", 20);
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder().addRecipe(jei).addRecipe(emi).build();
+        assertEquals(1, index.producersOf(out).size());
+        NormalizedRecipe kept = index.producersOf(out).get(0);
+        assertEquals(AccuracyLevel.CONFIG_DERIVED, kept.processSpec().accuracy());
+        assertEquals(realMach, kept.machineIconKey());
+    }
+
+    @Test
+    void shallowRecyclingRecipeDoesNotPushRegularProducerIntoFarDeeper() {
+        ResourceKey raw = ResourceKey.item("test:raw", "Raw");
+        ResourceKey ore = ResourceKey.item("test:iron_ore", "Iron Ore");
+        ResourceKey ingot = ResourceKey.item("test:iron_ingot", "Iron Ingot");
+        ResourceKey nugget = ResourceKey.item("test:iron_nugget", "Iron Nugget");
+        ResourceKey pickaxe = ResourceKey.item("test:iron_pickaxe", "Iron Pickaxe");
+        ResourceKey smelter = ResourceKey.item("test:smelter", "Smelter");
+        ResourceKey m2 = ResourceKey.item("test:m2", "M2");
+        ResourceKey m3 = ResourceKey.item("test:m3", "M3");
+        ResourceKey enricher = ResourceKey.item("test:enricher", "Enricher");
+
+        RecipeGraphIndex index = RecipeGraphIndex.builder()
+                .addRecipe(recipe("test:smelter", null, List.of(IngredientSlot.of(raw, 1)), List.of(OutputSlot.of(smelter, 1))))
+                .addRecipe(recipe("test:m2", null, List.of(IngredientSlot.of(smelter, 1)), List.of(OutputSlot.of(m2, 1))))
+                .addRecipe(recipe("test:m3", null, List.of(IngredientSlot.of(m2, 1)), List.of(OutputSlot.of(m3, 1))))
+                .addRecipe(recipe("test:enricher", null, List.of(IngredientSlot.of(m3, 1)), List.of(OutputSlot.of(enricher, 1))))
+                // Pair ingot <-> nugget (9 nuggets = 1 ingot), plus lossy recycling 3 ingots -> pickaxe -> 1 nugget
+                .addRecipe(recipe("test:ingot_from_nuggets", null, List.of(IngredientSlot.of(nugget, 9)), List.of(OutputSlot.of(ingot, 1))))
+                .addRecipe(recipe("test:nuggets_from_ingot", enricher, List.of(IngredientSlot.of(ingot, 1)), List.of(OutputSlot.of(nugget, 9))))
+                .addRecipe(recipe("test:pickaxe", null, List.of(IngredientSlot.of(ingot, 3)), List.of(OutputSlot.of(pickaxe, 1))))
+                .addRecipe(recipe("test:smelt_pickaxe", smelter, List.of(IngredientSlot.of(pickaxe, 1)), List.of(OutputSlot.of(nugget, 1))))
+                // Direct ore -> 9 nuggets at deeper machine level 4 (gap 3 >= threshold vs smelter level 1)
+                .addRecipe(recipe("test:enrich_nuggets", enricher, List.of(IngredientSlot.of(ore, 1)), List.of(OutputSlot.of(nugget, 9))))
+                .build();
+
+        assertEquals("test:enrich_nuggets",
+                index.selectRecipe(nugget, Set.of(), Map.of(), RecipeTierPolicy.STANDARD)
+                        .recipe().orElseThrow().recipeId());
+    }
 }

@@ -269,7 +269,8 @@ public final class Ae2ProcessProvider implements ModProcessProvider {
                 slot.amount(),
                 slot.chance(),
                 catalyst,
-                slot.affectedBySecondaryUpgrade()
+                slot.affectedBySecondaryUpgrade(),
+                slot.remainders()
         );
     }
 

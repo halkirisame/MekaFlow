@@ -82,6 +82,9 @@ public final class JsonProfileProvider implements ModProcessProvider {
                 UpgradeType.MEKANISM_GAS,
                 UpgradeType.AME_STACK,
                 UpgradeType.AME_HYPER_SPEED,
+                UpgradeType.AME_STARDUST_SPEED,
+                UpgradeType.EMPOWERED_SPEED,
+                UpgradeType.EMPOWERED_ENERGY,
                 UpgradeType.AE2_ACCELERATION,
                 UpgradeType.AE2_ACCELERATION_5
         )) {
@@ -648,7 +651,7 @@ public final class JsonProfileProvider implements ModProcessProvider {
             for (JsonElement element : profiles) {
                 if (element != null && element.isJsonObject()) {
                     JsonElement idElement = element.getAsJsonObject().get("categoryId");
-                    if (idElement != null && !idElement.isJsonNull()
+                    if (idElement != null && idElement.isJsonPrimitive()
                             && categoryId.equals(idElement.getAsString().trim())) {
                         continue;
                     }

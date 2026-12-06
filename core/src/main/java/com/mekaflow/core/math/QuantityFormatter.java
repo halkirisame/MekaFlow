@@ -14,7 +14,6 @@ public final class QuantityFormatter {
     private static final BigRational TWENTY = BigRational.of(20L);
     private static final BigRational SIXTY = BigRational.of(60L);
     private static final BigInteger TEN_BI = BigInteger.TEN;
-    private static final BigInteger SIXTY_BI = BigInteger.valueOf(60L);
     private static final BigInteger TENTHS_PER_HOUR = BigInteger.valueOf(36_000L);
     private static final BigInteger TENTHS_PER_MINUTE = BigInteger.valueOf(600L);
 
@@ -66,13 +65,13 @@ public final class QuantityFormatter {
         if (ticks.isZero()) {
             return "0t";
         }
-        if (ticks.compareTo(TWENTY) < 0) {
+        if (ticks.abs().compareTo(TWENTY) < 0) {
             return ticks.toBigDecimal(2).stripTrailingZeros().toPlainString() + "t";
         }
         BigRational seconds = ticks.divide(TWENTY);
-        if (seconds.compareTo(SIXTY) < 0) {
+        if (seconds.abs().compareTo(SIXTY) < 0) {
             BigDecimal secDec = seconds.toBigDecimal(2).stripTrailingZeros();
-            if (secDec.compareTo(BigDecimal.valueOf(60L)) < 0) {
+            if (secDec.abs().compareTo(BigDecimal.valueOf(60L)) < 0) {
                 return secDec.toPlainString() + "s";
             }
         }

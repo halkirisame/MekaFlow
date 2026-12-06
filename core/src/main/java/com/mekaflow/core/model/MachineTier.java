@@ -33,6 +33,37 @@ public record MachineTier(
     public static final MachineTier AME_INFINITE = parallel("ame:infinite", "Infinite Multiversal", 192);
     public static final MachineTier AME_ASTRAL = parallel("ame:astral", "Astronomical Factory", 256);
 
+    // Factories that run Mekanism's own factory recipes, by add-on (parallel slots from each mod's tier enum).
+    // Evolved Mekanism adds its tiers to Mekanism's FactoryTier, so they are Mekanism factories and take no stack.
+    public static final MachineTier EVOLVED_OVERCLOCKED = parallel("evolvedmekanism:overclocked", "Overclocked Factory", 11);
+    public static final MachineTier EVOLVED_QUANTUM = parallel("evolvedmekanism:quantum", "Quantum Factory", 13);
+    public static final MachineTier EVOLVED_DENSE = parallel("evolvedmekanism:dense", "Dense Factory", 15);
+    public static final MachineTier EVOLVED_MULTIVERSAL = parallel("evolvedmekanism:multiversal", "Multiversal Factory", 17);
+    public static final MachineTier EVOLVED_CREATIVE = parallel("evolvedmekanism:creative", "Creative Factory", 19);
+    // Mekanism Extras' and Evolved Mekanism Extras' own factories take the stack upgrade: 2^stack operations a slot
+    public static final MachineTier EXTRAS_ABSOLUTE = parallel("mekanism_extras:absolute", "Absolute Factory", 11);
+    public static final MachineTier EXTRAS_SUPREME = parallel("mekanism_extras:supreme", "Supreme Factory", 13);
+    public static final MachineTier EXTRAS_COSMIC = parallel("mekanism_extras:cosmic", "Cosmic Factory", 15);
+    public static final MachineTier EXTRAS_INFINITE = parallel("mekanism_extras:infinite", "Infinite Factory", 17);
+    public static final MachineTier EMEXTRAS_ABSOLUTE_OVERCLOCKED =
+            parallel("emextras:absolute_overclocked", "Absolute Overclocked Factory", 12);
+    public static final MachineTier EMEXTRAS_SUPREME_QUANTUM =
+            parallel("emextras:supreme_quantum", "Supreme Quantum Factory", 14);
+    public static final MachineTier EMEXTRAS_COSMIC_DENSE = parallel("emextras:cosmic_dense", "Cosmic Dense Factory", 16);
+    public static final MachineTier EMEXTRAS_INFINITE_MULTIVERSAL =
+            parallel("emextras:infinite_multiversal", "Infinite Multiversal Factory", 18);
+
+    public static final List<MachineTier> EVOLVED_FACTORY_TIERS = List.of(
+            EVOLVED_OVERCLOCKED, EVOLVED_QUANTUM, EVOLVED_DENSE, EVOLVED_MULTIVERSAL, EVOLVED_CREATIVE
+    );
+    public static final List<MachineTier> EXTRAS_FACTORY_TIERS = List.of(
+            EXTRAS_ABSOLUTE, EXTRAS_SUPREME, EXTRAS_COSMIC, EXTRAS_INFINITE
+    );
+    public static final List<MachineTier> EMEXTRAS_FACTORY_TIERS = List.of(
+            EMEXTRAS_ABSOLUTE_OVERCLOCKED, EMEXTRAS_SUPREME_QUANTUM, EMEXTRAS_COSMIC_DENSE,
+            EMEXTRAS_INFINITE_MULTIVERSAL
+    );
+
     public static final List<MachineTier> MEKANISM_FACTORY_TIERS = List.of(
             NORMAL, MEK_BASIC, MEK_ADVANCED, MEK_ELITE, MEK_ULTIMATE
     );

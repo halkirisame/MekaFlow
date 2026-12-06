@@ -22,10 +22,14 @@ public final class VanillaProcessProvider implements ModProcessProvider {
             "minecraft:crafting", ProcessSpec.instant(),
             "minecraft:smelting", ProcessSpec.simple(
                     BigRational.of(200L), BigRational.ZERO, AccuracyLevel.EXACT),
+            "minecraft:furnace", ProcessSpec.simple(
+                    BigRational.of(200L), BigRational.ZERO, AccuracyLevel.EXACT),
             "minecraft:blasting", ProcessSpec.simple(
                     BigRational.of(100L), BigRational.ZERO, AccuracyLevel.EXACT),
             "minecraft:smoking", ProcessSpec.simple(
                     BigRational.of(100L), BigRational.ZERO, AccuracyLevel.EXACT),
+            "minecraft:campfire", ProcessSpec.simple(
+                    BigRational.of(600L), BigRational.ZERO, AccuracyLevel.EXACT),
             "minecraft:stonecutting", ProcessSpec.instant(),
             "minecraft:smithing", ProcessSpec.instant()
     );

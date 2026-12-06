@@ -64,7 +64,7 @@ final class EmiNavigationAdapter {
         }
         if (resource.kind() == ResourceKind.ITEM && resource.variantHash().isEmpty()) {
             Item item = ForgeRegistries.ITEMS.getValue(id);
-            if (item != Items.AIR) {
+            if (item != null && item != Items.AIR) {
                 return Optional.of(EmiStack.of(new ItemStack(item), 1L));
             }
         }

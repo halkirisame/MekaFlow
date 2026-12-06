@@ -70,12 +70,20 @@ public final class ArsNouveauSourceAugmenter implements RecipeInputAugmenter {
         long source;
         try {
             if (imbuementRecipe.isInstance(raw)) {
-                source = ((Number) imbuementSource.invoke(raw)).longValue();
-                inputs = markPedestalsAsCatalysts(inputs, (Ingredient) imbuementInput.invoke(raw), context.recipeId());
+                Object srcVal = imbuementSource.invoke(raw);
+                source = srcVal instanceof Number number ? number.longValue() : 0L;
+                Object inputVal = imbuementInput.invoke(raw);
+                if (inputVal instanceof Ingredient reagent) {
+                    inputs = markPedestalsAsCatalysts(inputs, reagent, context.recipeId());
+                }
             } else {
-                source = (Boolean) consumesSource.invoke(raw)
-                        ? ((Number) sourceCost.invoke(raw)).longValue()
-                        : 0L;
+                Object consumes = consumesSource.invoke(raw);
+                if (Boolean.TRUE.equals(consumes)) {
+                    Object costVal = sourceCost.invoke(raw);
+                    source = costVal instanceof Number number ? number.longValue() : 0L;
+                } else {
+                    source = 0L;
+                }
             }
         } catch (ReflectiveOperationException exception) {
             throw new IllegalStateException("Unable to read Ars Nouveau recipe " + context.recipeId(), exception);
@@ -108,15 +116,21 @@ public final class ArsNouveauSourceAugmenter implements RecipeInputAugmenter {
                     recipeId);
             return inputs;
         }
-        List<IngredientSlot> refined = new ArrayList<>(inputs.size());
+        List<IngredientSlot> refined = new ArrayList<>(inputs.size() + 1);
         for (int i = 0; i < inputs.size(); i++) {
             IngredientSlot slot = inputs.get(i);
             if (i == reagentIndex) {
                 refined.add(new IngredientSlot(slot.candidates(), slot.tagId(), BigRational.ONE,
-                        slot.chance(), false, slot.affectedBySecondaryUpgrade()));
+                        slot.chance(), false, slot.affectedBySecondaryUpgrade(), slot.remainders()));
+                BigRational extraPedestals = slot.amount().subtract(BigRational.ONE);
+                if (extraPedestals.isPositive()) {
+                    // Stage A merges identical reagent + pedestal items into one slot; preserve the pedestal as catalyst
+                    refined.add(new IngredientSlot(slot.candidates(), slot.tagId(), extraPedestals,
+                            slot.chance(), true, slot.affectedBySecondaryUpgrade(), slot.remainders()));
+                }
             } else if (slot.primaryCandidate().kind() == ResourceKind.ITEM && !slot.catalyst()) {
                 refined.add(new IngredientSlot(slot.candidates(), slot.tagId(), slot.amount(),
-                        slot.chance(), true, slot.affectedBySecondaryUpgrade()));
+                        slot.chance(), true, slot.affectedBySecondaryUpgrade(), slot.remainders()));
             } else {
                 refined.add(slot);
             }

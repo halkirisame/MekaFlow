@@ -5,6 +5,7 @@ import com.mekaflow.core.graph.FlowEdge;
 import com.mekaflow.core.graph.FlowGraph;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -251,15 +252,24 @@ public final class SugiyamaLayoutEngine {
         int[] tails = new int[ranked.size()];
         int[] heads = new int[ranked.size()];
         int[] weights = new int[ranked.size()];
-        int[] outDegree = new int[n];
+        int[] distinctOut = new int[n];
+        int[] firstConsumer = new int[n];
+        Arrays.fill(firstConsumer, -1);
         for (int i = 0; i < ranked.size(); i++) {
             int k = ranked.get(i);
             tails[i] = reversed[i] ? to[k] : from[k];
             heads[i] = reversed[i] ? from[k] : to[k];
-            outDegree[tails[i]]++;
+            int t = tails[i];
+            int h = heads[i];
+            if (distinctOut[t] == 0) {
+                firstConsumer[t] = h;
+                distinctOut[t] = 1;
+            } else if (distinctOut[t] == 1 && firstConsumer[t] != h) {
+                distinctOut[t] = 2;
+            }
         }
         for (int i = 0; i < ranked.size(); i++) {
-            weights[i] = outDegree[tails[i]] == 1 ? PRIVATE_EDGE_WEIGHT : 1;
+            weights[i] = distinctOut[tails[i]] == 1 ? PRIVATE_EDGE_WEIGHT : 1;
         }
         return LayerAssigner.assign(n, tails, heads, weights);
     }
@@ -278,22 +288,32 @@ public final class SugiyamaLayoutEngine {
                 p[arr[i]] = off[i] - half;
             }
         }
+        double[][] layerOffsets = new double[g.layers.length][];
+        for (int l = 0; l < g.layers.length; l++) {
+            layerOffsets[l] = offsets(g, g.layers[l], orderExtent);
+        }
         for (int round = 0; round < PLACEMENT_ROUNDS; round++) {
             boolean down = round % 2 == 0;
+            double maxDelta = 0.0d;
             for (int i = 0; i < g.layers.length; i++) {
                 int l = down ? i : g.layers.length - 1 - i;
-                relax(g, g.layers[l], p, orderExtent);
+                double delta = relax(g, g.layers[l], layerOffsets[l], p);
+                if (delta > maxDelta) {
+                    maxDelta = delta;
+                }
+            }
+            if (maxDelta < 1.0e-4d) {
+                break;
             }
         }
         return p;
     }
 
-    private void relax(LayeredGraph g, int[] arr, double[] p, double orderExtent) {
+    private double relax(LayeredGraph g, int[] arr, double[] off, double[] p) {
         int k = arr.length;
         if (k == 0) {
-            return;
+            return 0.0d;
         }
-        double[] off = offsets(g, arr, orderExtent);
         double[] target = new double[k];
         double[] weight = new double[k];
         for (int i = 0; i < k; i++) {
@@ -334,12 +354,19 @@ public final class SugiyamaLayoutEngine {
                 blocks--;
             }
         }
+        double maxDelta = 0.0d;
         for (int b = 0; b < blocks; b++) {
             int end = b + 1 < blocks ? blockStart[b + 1] : k;
             for (int i = blockStart[b]; i < end; i++) {
-                p[arr[i]] = blockMean[b] + off[i];
+                double next = blockMean[b] + off[i];
+                double delta = Math.abs(next - p[arr[i]]);
+                if (delta > maxDelta) {
+                    maxDelta = delta;
+                }
+                p[arr[i]] = next;
             }
         }
+        return maxDelta;
     }
 
     /** Cumulative minimum distance from the first node of the layer to each node (centre to centre). */
@@ -368,8 +395,8 @@ public final class SugiyamaLayoutEngine {
         int m = chains.length;
         // high side of each node: chains leaving toward higher layers, flat edges and self loops
         // low side: chains arriving from lower layers
-        List<List<long[]>> high = new ArrayList<>(g.realCount);
-        List<List<long[]>> low = new ArrayList<>(g.realCount);
+        List<List<int[]>> high = new ArrayList<>(g.realCount);
+        List<List<int[]>> low = new ArrayList<>(g.realCount);
         for (int v = 0; v < g.realCount; v++) {
             high.add(new ArrayList<>());
             low.add(new ArrayList<>());
@@ -378,32 +405,34 @@ public final class SugiyamaLayoutEngine {
         for (int k = 0; k < m; k++) {
             int[] chain = chains[k];
             if (chain != null) {
-                high.get(chain[0]).add(new long[]{k, 0, chain[1]});
-                low.get(chain[chain.length - 1]).add(new long[]{k, 1, chain[chain.length - 2]});
+                high.get(chain[0]).add(new int[]{k, 0, chain[1]});
+                low.get(chain[chain.length - 1]).add(new int[]{k, 1, chain[chain.length - 2]});
             } else if (from[k] != to[k]) {
-                high.get(from[k]).add(new long[]{k, 0, to[k]});
-                high.get(to[k]).add(new long[]{k, 1, from[k]});
+                high.get(from[k]).add(new int[]{k, 0, to[k]});
+                high.get(to[k]).add(new int[]{k, 1, from[k]});
             }
         }
         double span = orderExtent * 0.5d;
         for (int v = 0; v < g.realCount; v++) {
-            for (List<long[]> side : List.of(high.get(v), low.get(v))) {
+            for (List<int[]> side : List.of(high.get(v), low.get(v))) {
                 int count = side.size();
                 if (count < 2) {
                     continue;
                 }
                 side.sort((a, b) -> {
-                    int c = Double.compare(p[(int) a[2]], p[(int) b[2]]);
+                    int c = Double.compare(p[a[2]], p[b[2]]);
                     if (c != 0) {
                         return c;
                     }
-                    c = Long.compare(a[2], b[2]);
-                    return c != 0 ? c : Long.compare(a[0], b[0]);
+                    c = Integer.compare(a[2], b[2]);
+                    return c != 0 ? c : Integer.compare(a[0], b[0]);
                 });
-                // Edges sharing their first hop (a trunk) share the port
+                // Edges sharing a trunk dummy hop share the port; parallel direct edges get separate ports
                 int[] slot = new int[count];
                 for (int i = 1; i < count; i++) {
-                    slot[i] = slot[i - 1] + (side.get(i)[2] == side.get(i - 1)[2] ? 0 : 1);
+                    int nb = side.get(i)[2];
+                    boolean sharedTrunk = nb == side.get(i - 1)[2] && g.isDummy(nb);
+                    slot[i] = slot[i - 1] + (sharedTrunk ? 0 : 1);
                 }
                 int slots = slot[count - 1] + 1;
                 if (slots < 2) {
@@ -411,9 +440,9 @@ public final class SugiyamaLayoutEngine {
                 }
                 double step = Math.min(PORT_STEP, span / (slots - 1));
                 for (int i = 0; i < count; i++) {
-                    long[] entry = side.get(i);
+                    int[] entry = side.get(i);
                     double offset = (slot[i] - (slots - 1) / 2.0d) * step;
-                    int k = (int) entry[0];
+                    int k = entry[0];
                     if (entry[1] == 0) {
                         startOffset[k] = offset;
                     } else {

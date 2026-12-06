@@ -2,6 +2,7 @@ package com.mekaflow.neoforge.client.ui;
 
 import com.mekaflow.core.graph.FlowGraph;
 import com.mekaflow.core.graph.FlowNode;
+import com.mekaflow.core.model.IngredientSlot;
 import com.mekaflow.core.model.ResourceKey;
 import com.mekaflow.neoforge.client.ClientStockCache;
 import com.mekaflow.neoforge.net.MekaFlowNetwork;
@@ -53,6 +54,24 @@ final class MeStockSync {
         for (FlowNode node : graph.nodes().values()) {
             resources.add(node.primaryResource());
         }
+        // Also query tag alternatives of visible recipes (capped well below packet limits) so live stock
+        // can prefer in-stock tag candidates when stock-diff is enabled.
+        for (FlowNode node : graph.nodes().values()) {
+            if (node.recipe() == null || resources.size() >= 1500) {
+                continue;
+            }
+            for (IngredientSlot slot : node.recipe().inputs()) {
+                if (slot.catalyst() || slot.candidates().size() <= 1) {
+                    continue;
+                }
+                for (ResourceKey candidate : slot.candidates()) {
+                    if (resources.size() >= 1500) {
+                        break;
+                    }
+                    resources.add(candidate);
+                }
+            }
+        }
         long now = System.currentTimeMillis();
         long remainingMs = CLIENT_COALESCE_INTERVAL_MS - (now - lastSentEpochMs);
         if (remainingMs > 0L) {
@@ -67,6 +86,15 @@ final class MeStockSync {
             return;
         }
         sendNow(resources, now);
+    }
+
+    public synchronized void cancelPending() {
+        deferredResources = null;
+        pendingRequestId = 0;
+        if (deferredTask != null) {
+            deferredTask.cancel(false);
+            deferredTask = null;
+        }
     }
 
     private void dispatchDeferredOnClientThread() {
@@ -91,6 +119,7 @@ final class MeStockSync {
     private void sendNow(Set<ResourceKey> resources, long now) {
         int requestId = MekaFlowNetwork.queryMeStockFor(resources);
         if (requestId > 0) {
+            ClientStockCache.recordPendingServerQuery(requestId, resources);
             this.pendingRequestId = requestId;
             this.lastSentEpochMs = now;
         }

@@ -101,8 +101,8 @@ public record QueryMeStockPacket(int requestId, List<String> canonicalKeys) {
                 continue;
             }
             if (trimmed.length() > MAX_KEY_LENGTH) {
-                trimmed = trimmed.substring(0, MAX_KEY_LENGTH);
                 truncated = true;
+                continue;
             }
             if (unique.contains(trimmed)) {
                 continue;

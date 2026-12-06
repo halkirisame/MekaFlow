@@ -8,6 +8,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mekaflow.core.graph.ChartConfig;
 import com.mekaflow.core.model.ResourceKey;
+import com.mekaflow.core.model.ResourceKind;
 import com.mojang.logging.LogUtils;
 import net.minecraftforge.fml.loading.FMLPaths;
 import org.slf4j.Logger;
@@ -61,6 +62,7 @@ public final class DefaultStopListLoader {
             .create();
     private static final String CONFIG_DIRECTORY = "mekaflow";
     private static final String STOP_RESOURCES = "stopResources";
+    private static final String EXCLUDE_RESOURCES = "excludeResources";
 
     private DefaultStopListLoader() {
     }
@@ -108,12 +110,59 @@ public final class DefaultStopListLoader {
     }
 
     /**
-     * Returns the union of the built-in defaults and the user list.
+     * Reads the built-in default stop exclusions stored in {@code stop_list.json}.
+     */
+    public static Set<ResourceKey> loadUserExclusions() {
+        Path file = userStopListPath();
+        if (!Files.isRegularFile(file)) {
+            return Set.of();
+        }
+        try {
+            return parseField(Files.readString(file, StandardCharsets.UTF_8), file.toString(), EXCLUDE_RESOURCES);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.warn("Unable to read MekaFlow user stop exclusions {}: {}",
+                    file, exception.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * Returns the effective stop list: (built-in defaults minus user exclusions) union user additions.
      */
     public static Set<ResourceKey> loadEffectiveStopList() {
         LinkedHashSet<ResourceKey> merged = new LinkedHashSet<>(loadDefaults());
+        merged.removeAll(loadUserExclusions());
         merged.addAll(loadUserStopList());
         return Collections.unmodifiableSet(merged);
+    }
+
+    /**
+     * Persists a single user stop/unstop toggle so unstopping a built-in default survives chart
+     * navigation and reopening.
+     */
+    public static void recordUserToggle(ResourceKey resource, boolean stopped) {
+        if (resource == null) {
+            return;
+        }
+        Set<ResourceKey> defaults = loadDefaults();
+        LinkedHashSet<ResourceKey> additions = new LinkedHashSet<>(loadUserStopList());
+        LinkedHashSet<ResourceKey> exclusions = new LinkedHashSet<>(loadUserExclusions());
+        if (defaults.contains(resource)) {
+            additions.remove(resource);
+            if (stopped) {
+                exclusions.remove(resource);
+            } else {
+                exclusions.add(resource);
+            }
+        } else {
+            exclusions.remove(resource);
+            if (stopped) {
+                additions.add(resource);
+            } else {
+                additions.remove(resource);
+            }
+        }
+        saveUserStopList(additions, exclusions);
     }
 
     /**
@@ -140,6 +189,11 @@ public final class DefaultStopListLoader {
      * cannot silently destroy the user's list.</p>
      */
     public static void saveUserStopList(Collection<ResourceKey> stopResources) {
+        saveUserStopList(stopResources, loadUserExclusions());
+    }
+
+    public static void saveUserStopList(Collection<ResourceKey> stopResources,
+                                        Collection<ResourceKey> excludeResources) {
         Objects.requireNonNull(stopResources, "stopResources");
         Path file = userStopListPath();
 
@@ -157,6 +211,15 @@ public final class DefaultStopListLoader {
             }
         }
         root.add(STOP_RESOURCES, entries);
+        if (excludeResources != null && !excludeResources.isEmpty()) {
+            JsonArray excluded = new JsonArray();
+            for (ResourceKey key : new LinkedHashSet<>(excludeResources)) {
+                if (key != null) {
+                    excluded.add(key.canonicalId());
+                }
+            }
+            root.add(EXCLUDE_RESOURCES, excluded);
+        }
 
         try {
             Path parent = file.getParent();
@@ -193,6 +256,10 @@ public final class DefaultStopListLoader {
     }
 
     private static Set<ResourceKey> parse(String rawText, String source) {
+        return parseField(rawText, source, STOP_RESOURCES);
+    }
+
+    private static Set<ResourceKey> parseField(String rawText, String source, String fieldName) {
         String text = stripBom(rawText);
         if (text.isBlank()) {
             return Set.of();
@@ -209,17 +276,22 @@ public final class DefaultStopListLoader {
 
         JsonArray entries;
         if (root.isJsonArray()) {
+            if (!STOP_RESOURCES.equals(fieldName)) {
+                return Set.of();
+            }
             entries = root.getAsJsonArray();
         } else if (root.isJsonObject()) {
             JsonObject object = root.getAsJsonObject();
-            JsonElement element = object.get(STOP_RESOURCES);
+            JsonElement element = object.get(fieldName);
             if (element == null || element.isJsonNull()) {
-                LOGGER.warn("Skipping MekaFlow stop list {}: missing \"{}\"", source, STOP_RESOURCES);
+                if (STOP_RESOURCES.equals(fieldName)) {
+                    LOGGER.warn("Skipping MekaFlow stop list {}: missing \"{}\"", source, fieldName);
+                }
                 return Set.of();
             }
             if (!element.isJsonArray()) {
                 LOGGER.warn("Skipping MekaFlow stop list {}: \"{}\" must be an array",
-                        source, STOP_RESOURCES);
+                        source, fieldName);
                 return Set.of();
             }
             entries = element.getAsJsonArray();
@@ -240,7 +312,15 @@ public final class DefaultStopListLoader {
                 continue;
             }
             try {
-                keys.add(ResourceKey.parseCanonical(canonical, canonical));
+                ResourceKey key = ResourceKey.parseCanonical(canonical, canonical);
+                keys.add(key);
+                // Expand unified 1.21.1 mek_chemical prefix to 1.20.1 four chemical kinds
+                if (key.kind() == ResourceKind.CHEMICAL) {
+                    keys.add(ResourceKey.gas(key.id(), key.displayName()));
+                    keys.add(new ResourceKey(ResourceKind.INFUSE_TYPE, key.id(), "", key.displayName()));
+                    keys.add(new ResourceKey(ResourceKind.PIGMENT, key.id(), "", key.displayName()));
+                    keys.add(new ResourceKey(ResourceKind.SLURRY, key.id(), "", key.displayName()));
+                }
             } catch (IllegalArgumentException exception) {
                 LOGGER.warn("Skipping invalid stop resource '{}' in {}: {}",
                         canonical, source, exception.getMessage());

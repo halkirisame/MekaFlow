@@ -160,7 +160,7 @@ public final class ChartExportController {
         try {
             ChartJsonCodec.ImportedChart imported =
                     ChartJsonCodec.importFromJson(json, MekaFlowForge.liveIndex());
-            session.applyImported(imported.config(), imported.layoutDirection());
+            session.applyImported(imported);
             status(Component.translatable("screen.mekaflow.export.imported",
                     imported.snapshotNodeCount()).getString(), ToastKind.OK);
             sendChat(Component.literal("[MekaFlow] ")

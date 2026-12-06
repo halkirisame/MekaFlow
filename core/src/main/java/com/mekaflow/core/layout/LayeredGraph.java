@@ -3,8 +3,10 @@ package com.mekaflow.core.layout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Proper layered graph: every edge joins adjacent layers, long edges run through one dummy node per layer they
@@ -53,6 +55,7 @@ final class LayeredGraph {
         private final int layerCount;
         private final List<Integer> layerOf = new ArrayList<>();
         private final List<int[]> segments = new ArrayList<>();
+        private final Set<Long> seenSegments = new HashSet<>();
         private final Map<Integer, List<Integer>> trunks = new HashMap<>();
 
         Builder(int[] realRanks, int layerCount) {
@@ -109,6 +112,10 @@ final class LayeredGraph {
         }
 
         private void segment(int a, int b) {
+            long key = ((long) a << 32) | (b & 0xFFFFFFFFL);
+            if (!seenSegments.add(key)) {
+                return;
+            }
             int dummies = (a >= realCount ? 1 : 0) + (b >= realCount ? 1 : 0);
             segments.add(new int[]{a, b, dummies == 2 ? 8 : dummies == 1 ? 2 : 1});
         }
@@ -155,9 +162,12 @@ final class LayeredGraph {
      */
     void order(int root) {
         initialOrder(root);
+        long bestCrossings = crossings();
+        if (bestCrossings == 0) {
+            return;
+        }
         int[][] initial = snapshot();
         int[][] best = initial;
-        long bestCrossings = crossings();
         for (boolean median : new boolean[]{false, true}) {
             restore(initial);
             long c = improve(median);
@@ -277,7 +287,7 @@ final class LayeredGraph {
             return;
         }
         Integer[] movable = new Integer[size];
-        double[] key = new double[count];
+        double[] key = new double[size];
         int movableCount = 0;
         boolean[] fixed = new boolean[size];
         for (int i = 0; i < size; i++) {
@@ -294,25 +304,25 @@ final class LayeredGraph {
                 }
                 Arrays.sort(ps);
                 int mid = ps.length / 2;
-                key[v] = ps.length % 2 == 1 ? ps[mid] : (ps[mid - 1] + ps[mid]) / 2.0d;
+                key[i] = ps.length % 2 == 1 ? ps[mid] : (ps[mid - 1] + ps[mid]) / 2.0d;
             } else {
                 double sum = 0.0d;
                 for (int w : nb) {
                     sum += pos[w];
                 }
-                key[v] = sum / nb.length;
+                key[i] = sum / nb.length;
             }
-            movable[movableCount++] = v;
+            movable[movableCount++] = i;
         }
         Integer[] sorted = Arrays.copyOf(movable, movableCount);
         Arrays.sort(sorted, (a, b) -> {
             int c = Double.compare(key[a], key[b]);
-            return c != 0 ? c : Integer.compare(pos[a], pos[b]);
+            return c != 0 ? c : Integer.compare(a, b);
         });
         int next = 0;
         int[] result = new int[size];
         for (int i = 0; i < size; i++) {
-            result[i] = fixed[i] ? arr[i] : sorted[next++];
+            result[i] = fixed[i] ? arr[i] : arr[sorted[next++]];
         }
         layers[l] = result;
         for (int i = 0; i < size; i++) {

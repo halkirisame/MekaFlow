@@ -259,21 +259,10 @@ public final class NodeInspectorPanel {
         scroll = Math.max(0, Math.min(scroll, maxScroll));
         scrollBarX = panelX + panelW - 10;
 
-        int hotspotMark = hotspots.size();
         int visibleHeight = Math.max(1, clipBottom - clipTop);
         boolean hasScrollbar = maxScroll > 0;
         int contentHeight = drawContent(graphics, selected, hasScrollbar, mouseX, mouseY);
-        int nextMaxScroll = Math.max(0, contentHeight - visibleHeight + 4);
-        if ((nextMaxScroll > 0) != hasScrollbar) {
-            // The scrollbar just appeared or disappeared: redraw once with the right content width
-            // instead of showing a frame laid out for the previous state.
-            hotspots.subList(hotspotMark, hotspots.size()).clear();
-            ticksBoxVisible = false;
-            feBoxVisible = false;
-            contentHeight = drawContent(graphics, selected, !hasScrollbar, mouseX, mouseY);
-            nextMaxScroll = Math.max(0, contentHeight - visibleHeight + 4);
-        }
-        maxScroll = nextMaxScroll;
+        maxScroll = Math.max(0, contentHeight - visibleHeight + 4);
         scroll = Math.max(0, Math.min(scroll, maxScroll));
 
         if (maxScroll > 0) {
@@ -299,13 +288,20 @@ public final class NodeInspectorPanel {
         graphics.enableScissor(panelX + 2, clipTop, panelX + panelW - 2, clipBottom);
         int cursor = clipTop - scroll;
         cursor = drawHeaderAndActions(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
-        if (selected.recipe() != null) {
-            cursor = drawMachineSection(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
-            cursor = drawUpgrades(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
-            cursor = drawManual(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
+        if (!session.isViewingSnapshot()) {
+            if (selected.recipe() != null && selected.kind() != NodeKind.DERIVATIVE) {
+                cursor = drawMachineSection(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
+                cursor = drawUpgrades(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
+                cursor = drawManual(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
+            }
+            cursor = drawToggles(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
+            cursor = drawRecipes(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
+        } else {
+            graphics.drawString(font,
+                    VanillaGuiStyle.fit(font, "Snapshot view (read-only)", contentWidth),
+                    contentX, cursor + 4, VanillaGuiStyle.TEXT_SUB, false);
+            cursor += 18;
         }
-        cursor = drawToggles(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
-        cursor = drawRecipes(graphics, selected, texts, contentX, cursor, contentWidth, mouseX, mouseY);
         graphics.disableScissor();
         return (cursor + scroll) - clipTop;
     }
@@ -427,8 +423,10 @@ public final class NodeInspectorPanel {
             return true;
         }
         if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
-            saveManualOverride();
-            focused.setFocused(false);
+            FlowNode selected = session.selectedNode();
+            if (selected != null && applyManual(selected)) {
+                focused.setFocused(false);
+            }
             return true;
         }
         focused.keyPressed(keyCode, scanCode, modifiers);
@@ -595,17 +593,26 @@ public final class NodeInspectorPanel {
 
     private int drawToggles(GuiGraphics graphics, FlowNode node, TextCache t, int x, int y, int width,
                             int mouseX, int mouseY) {
+        boolean canStop = ChartSessionState.canToggleStop(node);
+        boolean canCollapse = node.kind() != NodeKind.DERIVATIVE && node.kind() != NodeKind.CATALYST;
+        if (!canStop && !canCollapse) {
+            return y;
+        }
         y = sectionHeader(graphics, t.toggleSection, x, y, width);
-        y = checkboxRow(graphics, t.pinLabel, t.pinned, x, y, width, mouseX, mouseY,
-                () -> session.toggleStopResource(node.primaryResource()));
-        y = checkboxRow(graphics, t.collapseLabel, t.collapsedNode, x, y, width, mouseX, mouseY,
-                () -> session.toggleCollapsed(node.nodeId()));
+        if (canStop) {
+            y = checkboxRow(graphics, t.pinLabel, t.pinned, x, y, width, mouseX, mouseY,
+                    () -> session.toggleStopNode(node));
+        }
+        if (canCollapse) {
+            y = checkboxRow(graphics, t.collapseLabel, t.collapsedNode, x, y, width, mouseX, mouseY,
+                    () -> session.toggleCollapsed(node.nodeId()));
+        }
         return y + 4;
     }
 
     private int checkboxRow(GuiGraphics graphics, String fittedLabel, boolean checked,
                             int x, int y, int width, int mouseX, int mouseY, Runnable action) {
-        boolean hovered = inside(mouseX, mouseY, x, y, width, 14);
+        boolean hovered = mouseY >= clipTop && mouseY < clipBottom && inside(mouseX, mouseY, x, y, width, 14);
         if (hovered) {
             graphics.fill(x, y, x + width, y + 14, 0x30FFFFFF);
         }
@@ -638,7 +645,8 @@ public final class NodeInspectorPanel {
             return y + RECIPE_ROW_HEIGHT + 1;
         }
         boolean selected = row.selected();
-        boolean hovered = inside(mouseX, mouseY, x, y, width, RECIPE_ROW_HEIGHT);
+        boolean hovered = mouseY >= clipTop && mouseY < clipBottom
+                && inside(mouseX, mouseY, x, y, width, RECIPE_ROW_HEIGHT);
         if (selected) {
             VanillaGuiStyle.drawBevelButtonBg(graphics, x, y, width, RECIPE_ROW_HEIGHT,
                     VanillaGuiStyle.ButtonState.ACTIVE);
@@ -789,11 +797,22 @@ public final class NodeInspectorPanel {
         rows.add(recipeRowText(autoLabel, autoDetail, null, autoSelected, null, width));
         RecipeGraphIndex liveIndex = MekaFlowForge.liveIndex();
         List<NormalizedRecipe> producers = liveIndex.producersOf(key);
-        // Every producer, in auto-selection order, assessed against this node's path to the root as the solver does.
+        // Every producer, in auto-selection order, assessed with exact path demand as the solver does.
         List<RecipeCandidate> candidates = producers.isEmpty() || graph == null
                 ? List.of()
-                : liveIndex.rankCandidates(key, graph.consumerChainResources(node.nodeId()),
-                        session.recipeTierPolicy());
+                : new ArrayList<>(liveIndex.rankCandidates(key, graph.consumerChainDemand(node.nodeId()),
+                        session.recipeTierPolicy()));
+        // For a conversion-loop root expanded one step via C1'/C1'', surface the chosen entry first.
+        if (node.depth() == 0 && pinnedId == null && activeId != null && !candidates.isEmpty()
+                && !candidates.get(0).recipe().recipeId().equals(activeId)) {
+            for (int i = 1; i < candidates.size(); i++) {
+                if (candidates.get(i).recipe().recipeId().equals(activeId)) {
+                    RecipeCandidate chosen = candidates.remove(i);
+                    candidates.add(0, chosen);
+                    break;
+                }
+            }
+        }
         for (int i = 0; i < producers.size(); i++) {
             RecipeCandidate candidate = i < candidates.size() ? candidates.get(i) : null;
             NormalizedRecipe recipe = candidate != null ? candidate.recipe() : producers.get(i);
@@ -950,7 +969,7 @@ public final class NodeInspectorPanel {
 
     private void bevelButton(GuiGraphics graphics, String label, int x, int y, int width, int height,
                              int mouseX, int mouseY, Runnable action, @Nullable Runnable rightAction) {
-        boolean hovered = inside(mouseX, mouseY, x, y, width, height);
+        boolean hovered = mouseY >= clipTop && mouseY < clipBottom && inside(mouseX, mouseY, x, y, width, height);
         VanillaGuiStyle.drawBevelButton(graphics, font, x, y, width, height,
                 hovered ? VanillaGuiStyle.ButtonState.HOVER : VanillaGuiStyle.ButtonState.NORMAL,
                 label);
@@ -1007,14 +1026,16 @@ public final class NodeInspectorPanel {
                 MachineResourceResolver.tierName(next)).getString());
     }
 
-    private void applyManual(FlowNode node) {
+    private boolean applyManual(FlowNode node) {
         try {
             BigRational ticks = parseNonNegative(ticksBox.getValue(), "Ticks");
             BigRational fe = parseNonNegative(feBox.getValue(), "FE/t");
             session.setManualProcess(node.nodeId(), ticks, fe);
             statusSink.accept(tr("screen.mekaflow.status.manual_applied"));
+            return true;
         } catch (RuntimeException exception) {
             statusSink.accept(exception.getMessage());
+            return false;
         }
     }
 
@@ -1044,6 +1065,11 @@ public final class NodeInspectorPanel {
         String key = node.nodeId() + "|" + recipeId;
         if (key.equals(syncedNodeKey)) {
             return;
+        }
+        String prevNodeId = syncedNodeKey.isEmpty() ? "" : syncedNodeKey.substring(0, syncedNodeKey.indexOf('|'));
+        if (!node.nodeId().equals(prevNodeId)) {
+            scroll = 0;
+            maxScroll = 0;
         }
         syncedNodeKey = key;
         NodeOverride override = session.settings().nodeOverride(node.nodeId());

@@ -125,19 +125,21 @@ public final class TiledPngExporter {
                                     Bounds bounds, double scale, int outWidth, int outHeight) {
         int tilesX = (outWidth + TILE_SIZE - 1) / TILE_SIZE;
         int tilesY = (outHeight + TILE_SIZE - 1) / TILE_SIZE;
-        for (int tileY = 0; tileY < tilesY; tileY++) {
-            for (int tileX = 0; tileX < tilesX; tileX++) {
-                int originX = tileX * TILE_SIZE;
-                int originY = tileY * TILE_SIZE;
-                int copyWidth = Math.min(TILE_SIZE, outWidth - originX);
-                int copyHeight = Math.min(TILE_SIZE, outHeight - originY);
-                renderTile(minecraft, target, fullImage, graph, layout, bounds,
-                        scale, originX, originY, copyWidth, copyHeight);
+        try (NativeImage tileImage = new NativeImage(NativeImage.Format.RGBA, TILE_SIZE, TILE_SIZE, false)) {
+            for (int tileY = 0; tileY < tilesY; tileY++) {
+                for (int tileX = 0; tileX < tilesX; tileX++) {
+                    int originX = tileX * TILE_SIZE;
+                    int originY = tileY * TILE_SIZE;
+                    int copyWidth = Math.min(TILE_SIZE, outWidth - originX);
+                    int copyHeight = Math.min(TILE_SIZE, outHeight - originY);
+                    renderTile(minecraft, target, tileImage, fullImage, graph, layout, bounds,
+                            scale, originX, originY, copyWidth, copyHeight);
+                }
             }
         }
     }
 
-    private static void renderTile(Minecraft minecraft, TextureTarget target,
+    private static void renderTile(Minecraft minecraft, TextureTarget target, NativeImage tileImage,
                                    NativeImage fullImage, FlowGraph graph, ChartLayout layout,
                                    Bounds bounds, double scale, int originX, int originY,
                                    int copyWidth, int copyHeight) {
@@ -161,14 +163,12 @@ public final class TiledPngExporter {
                 clipMinX, clipMinY, clipMaxX, clipMaxY);
         graphics.flush();
 
-        NativeImage tileImage = new NativeImage(NativeImage.Format.RGBA, TILE_SIZE, TILE_SIZE, false);
         try {
             target.bindRead();
             tileImage.downloadTexture(0, true);
             copyTilePixels(tileImage, fullImage, originX, originY, copyWidth, copyHeight);
         } finally {
             target.unbindRead();
-            tileImage.close();
         }
     }
 

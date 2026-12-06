@@ -54,7 +54,6 @@ import java.util.Set;
 public final class ChartCanvasRenderer {
 
     public static final int COLOR_BACKGROUND = VanillaGuiStyle.CANVAS_BG;
-    public static final int COLOR_TOOLBAR = VanillaGuiStyle.PANEL;
 
     /** LOD levels (§4.3): full world-space card, shrunk card with screen-space contents, icon tile. */
     public static final int LOD_DETAIL = 0;
@@ -706,21 +705,6 @@ public final class ChartCanvasRenderer {
         return new MinimapRect(mapX, mapY, mapW, mapH, contentW, contentH);
     }
 
-    public static void renderMinimap(GuiGraphics graphics,
-                                     ChartLayout layout,
-                                     ChartViewport viewport,
-                                     int canvasX, int canvasY, int canvasW, int canvasH) {
-        renderMinimap(graphics, null, layout, viewport, canvasX, canvasY, canvasW, canvasH, 0);
-    }
-
-    public static void renderMinimap(GuiGraphics graphics,
-                                     @Nullable FlowGraph graph,
-                                     ChartLayout layout,
-                                     ChartViewport viewport,
-                                     int canvasX, int canvasY, int canvasW, int canvasH) {
-        renderMinimap(graphics, graph, layout, viewport, canvasX, canvasY, canvasW, canvasH, 0);
-    }
-
     /**
      * Draws a Minecraft map-framed parchment minimap using cached normalized node coordinates.
      */
@@ -730,11 +714,17 @@ public final class ChartCanvasRenderer {
                                      ChartViewport viewport,
                                      int canvasX, int canvasY, int canvasW, int canvasH,
                                      int rightInset) {
-        if (graphics == null) {
-            return;
-        }
         MinimapRect rect = computeMinimapRect(layout, viewport, canvasX, canvasY, canvasW, canvasH, rightInset);
-        if (rect == null) {
+        renderMinimap(graphics, graph, layout, viewport, rect, canvasW, canvasH);
+    }
+
+    public static void renderMinimap(GuiGraphics graphics,
+                                     @Nullable FlowGraph graph,
+                                     ChartLayout layout,
+                                     ChartViewport viewport,
+                                     @Nullable MinimapRect rect,
+                                     int canvasW, int canvasH) {
+        if (graphics == null || rect == null) {
             return;
         }
         graphics.drawManaged(() -> drawMinimap(graphics, graph, layout, viewport, rect, canvasW, canvasH));

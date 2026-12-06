@@ -19,9 +19,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FormattedText;
+import net.minecraft.network.chat.Style;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -149,6 +152,7 @@ public final class SummaryModal {
 
     public void open() {
         session.setSummaryOpen(true);
+        cache = null;
         scroll = 0;
         draggingScrollbar = false;
     }
@@ -252,8 +256,17 @@ public final class SummaryModal {
         // Recessed content area
         VanillaGuiStyle.drawInsetArea(graphics, listX, listY, listW, listH);
 
-        int totalRows = 0;
-        int headerPx = 0;
+        int headerPx = graph != null && activeTab == 1 ? STOCK_HEADER_PX : 0;
+        int totalRows = graph == null ? 0 : switch (activeTab) {
+            case 0 -> c.rawRows.size();
+            case 1 -> c.stockRows.size();
+            case 2 -> c.machineRows.size();
+            default -> c.totalRows.size();
+        };
+        int visibleRows = Math.max(1, (listH - 4 - headerPx) / ROW_HEIGHT);
+        maxScroll = Math.max(0, totalRows - visibleRows);
+        scroll = clamp(scroll, 0, maxScroll);
+
         if (graph == null) {
             graphics.drawString(font, c.noChart, listX + 6, listY + 6, VanillaGuiStyle.TEXT_SUB, false);
         } else {
@@ -264,16 +277,15 @@ public final class SummaryModal {
             graphics.enableScissor(listX + 1, listY + 1, listX + listW - 1, listY + listH - 1);
             try {
                 switch (activeTab) {
-                    case 0 -> totalRows = drawResourceRows(graphics, graph, c.rawRows, c.rawEmpty,
+                    case 0 -> drawResourceRows(graphics, graph, c.rawRows, c.rawEmpty,
                             x, y, w, h, mouseX, mouseY);
                     case 1 -> {
-                        headerPx = STOCK_HEADER_PX;
                         drawStockHeader(graphics, c, x, y, w);
-                        totalRows = drawResourceRows(graphics, graph, c.stockRows, c.stockEmpty,
+                        drawResourceRows(graphics, graph, c.stockRows, c.stockEmpty,
                                 x, y + headerPx, w, h - headerPx, mouseX, mouseY);
                     }
-                    case 2 -> totalRows = drawMachineRows(graphics, graph, c, x, y, w, h, mouseX, mouseY);
-                    default -> totalRows = drawTotalsRows(graphics, c, x, y, w, h);
+                    case 2 -> drawMachineRows(graphics, graph, c, x, y, w, h, mouseX, mouseY);
+                    default -> drawTotalsRows(graphics, c, x, y, w, h);
                 }
             } finally {
                 graphics.disableScissor();
@@ -281,9 +293,6 @@ public final class SummaryModal {
         }
 
         // Scrollbar. Tabs with a header line (ME stock) have fewer rows available for the list.
-        int visibleRows = Math.max(1, (listH - 4 - headerPx) / ROW_HEIGHT);
-        maxScroll = Math.max(0, totalRows - visibleRows);
-        scroll = clamp(scroll, 0, maxScroll);
         thumbH = totalRows <= visibleRows
                 ? listH - 2
                 : Math.max(15, (int) Math.round((double) visibleRows / Math.max(1, totalRows) * (listH - 2)));
@@ -324,6 +333,9 @@ public final class SummaryModal {
         // Check hotspots (tabs, close button, rows, inline machine buttons)
         for (Hotspot hotspot : hotspots) {
             if (inside(mouseX, mouseY, hotspot.x, hotspot.y, hotspot.width, hotspot.height)) {
+                if (button != 0 && button != 1) {
+                    return true;
+                }
                 Runnable target = button == 1 ? hotspot.rightAction : hotspot.action;
                 if (target != null) {
                     playClick();
@@ -458,7 +470,7 @@ public final class SummaryModal {
             VanillaGuiStyle.drawInsetSlot(graphics, x + 2, rowY + 1);
             ResourceIconRenderer.render(graphics, key, x + 3, rowY + 2, 1.0f);
             if (hovered) {
-                graphics.fill(x + 3, rowY + 2, x + 19, rowY + 18, VanillaGuiStyle.SLOT_HOVER);
+                graphics.fill(RenderType.guiOverlay(), x + 3, rowY + 2, x + 19, rowY + 18, VanillaGuiStyle.SLOT_HOVER);
             }
             drawRowName(graphics, row.name(), x + 24, rowY + 6, hovered);
             int right = x + width - 4;
@@ -704,7 +716,7 @@ public final class SummaryModal {
             buildTotalRows(c, graph, summary, rowW);
         }
 
-        int[] counts = {c.rawRows.size(), c.stockRows.size(), c.machineRows.size(), c.rawRows.size()};
+        int[] counts = {c.rawRows.size(), c.stockRows.size(), c.machineRows.size(), c.totalRows.size()};
         String footerKey = modalW < 340 ? "screen.mekaflow.summary.footer_short" : "screen.mekaflow.summary.footer";
         for (int i = 0; i < TAB_KEYS.length; i++) {
             c.footers[i] = VanillaGuiStyle.fit(font,
@@ -769,6 +781,7 @@ public final class SummaryModal {
         for (int i = 0; i < 3; i++) {
             colW[i] = font.width(labels[i]);
         }
+        boolean throughput = session.calculationMode().isThroughput();
         List<String[]> values = new ArrayList<>();
         List<int[]> colors = new ArrayList<>();
         List<ResourceKey> ordered = sortedKeys(keys);
@@ -779,15 +792,18 @@ public final class SummaryModal {
             if (!shortage.isPositive()) {
                 shortage = BigRational.ZERO;
             }
+            // Throughput mode disables stock deduction; avoid contradicting totals with red shortage
             String[] v = {
                     MachineResourceResolver.formatAmount(key, have),
                     MachineResourceResolver.formatAmount(key, req),
-                    MachineResourceResolver.formatAmount(key, shortage)
+                    throughput ? "-" : MachineResourceResolver.formatAmount(key, shortage)
             };
             int[] col = {
                     VanillaGuiStyle.TEXT,
                     VanillaGuiStyle.TEXT,
-                    shortage.isPositive() ? VanillaGuiStyle.TEXT_BAD : VanillaGuiStyle.TEXT_GOOD
+                    throughput
+                            ? VanillaGuiStyle.TEXT_SUB
+                            : (shortage.isPositive() ? VanillaGuiStyle.TEXT_BAD : VanillaGuiStyle.TEXT_GOOD)
             };
             for (int i = 0; i < 3; i++) {
                 colW[i] = Math.max(colW[i], font.width(v[i]));
@@ -878,10 +894,48 @@ public final class SummaryModal {
             String v = VanillaGuiStyle.fit(font, pair[1], Math.max(24, rowW - font.width(k) - 14));
             rows.add(new TotalRow(k, v, font.width(v), false));
         }
+        int warningW = Math.max(40, rowW - 8);
         for (String warning : summary.warnings()) {
-            rows.add(new TotalRow("", VanillaGuiStyle.fit(font, warning, rowW - 8), 0, true));
+            String localized = localizeWarning(warning);
+            List<FormattedText> lines = font.getSplitter().splitLines(localized, warningW, Style.EMPTY);
+            if (lines.isEmpty()) {
+                rows.add(new TotalRow("", VanillaGuiStyle.fit(font, localized, warningW), 0, true));
+            } else {
+                for (FormattedText line : lines) {
+                    rows.add(new TotalRow("", line.getString(), 0, true));
+                }
+            }
         }
         c.totalRows = rows;
+    }
+
+    private static String localizeWarning(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        final String conversionSuffix = " is only produced through conversion loops back to itself; treated as a raw material.";
+        if (raw.endsWith(conversionSuffix)) {
+            String name = raw.substring(0, raw.length() - conversionSuffix.length());
+            return Component.translatable("screen.mekaflow.warning.conversion_loop", name).getString();
+        }
+        final String cyclePrefix = "Detected cyclic dependency involving ";
+        final String cycleSuffix = "; marked as feedback loop.";
+        if (raw.startsWith(cyclePrefix) && raw.endsWith(cycleSuffix)) {
+            String name = raw.substring(cyclePrefix.length(), raw.length() - cycleSuffix.length());
+            return Component.translatable("screen.mekaflow.warning.feedback_cycle", name).getString();
+        }
+        final String unknownSuffix = " process node(s) have unknown FE/time metadata (treated as 0 unless overridden).";
+        if (raw.endsWith(unknownSuffix)) {
+            String count = raw.substring(0, raw.length() - unknownSuffix.length());
+            return Component.translatable("screen.mekaflow.warning.unknown_process", count).getString();
+        }
+        if ("ME stock deduction is disabled in throughput mode because steady-state rates ignore initial stock.".equals(raw)) {
+            return tr("screen.mekaflow.warning.stock_disabled_throughput");
+        }
+        if ("Byproduct reuse did not settle; byproducts are not offset in this chart.".equals(raw)) {
+            return tr("screen.mekaflow.warning.byproduct_unsettled");
+        }
+        return raw;
     }
 
     /**

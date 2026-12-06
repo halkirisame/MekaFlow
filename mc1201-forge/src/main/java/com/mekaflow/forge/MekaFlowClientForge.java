@@ -7,6 +7,7 @@ import com.mekaflow.forge.client.ClientStockEvents;
 import com.mekaflow.forge.client.RecipeDumpCommand;
 import com.mekaflow.forge.client.ui.ChartSessionState;
 import com.mekaflow.forge.client.ui.FlowChartScreen;
+import com.mekaflow.forge.client.ui.ResourceIconRenderer;
 import com.mekaflow.forge.extract.JeiRecipeScreenOverlay;
 import com.mekaflow.forge.extract.UnifiedRecipeCollector;
 import com.mekaflow.forge.extract.ViewerHoverBridge;
@@ -15,7 +16,9 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import net.minecraftforge.client.event.RegisterClientReloadListenersEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
@@ -28,8 +31,6 @@ import java.util.Optional;
  * Client-only initialization, key mappings, and the global T / Y chart shortcut.
  */
 public final class MekaFlowClientForge {
-
-    private static final String CHART_SCREEN_CLASS = "com.mekaflow.forge.client.ui.FlowChartScreen";
 
     public static final KeyMapping OPEN_UPSTREAM = new KeyMapping(
             "key.mekaflow.open_upstream",
@@ -60,6 +61,7 @@ public final class MekaFlowClientForge {
 
     public static void register(IEventBus modBus) {
         modBus.addListener(MekaFlowClientForge::onRegisterKeyMappings);
+        modBus.addListener(MekaFlowClientForge::onRegisterReloadListeners);
         MinecraftForge.EVENT_BUS.addListener(MekaFlowClientForge::onKeyPressedPre);
         MinecraftForge.EVENT_BUS.addListener(MekaFlowClientForge::onLoggingOut);
         ClientStockEvents.register();
@@ -142,7 +144,7 @@ public final class MekaFlowClientForge {
     }
 
     private static boolean isChartScreen(Screen screen) {
-        return CHART_SCREEN_CLASS.equals(screen.getClass().getName());
+        return screen instanceof FlowChartScreen;
     }
 
     private static double guiMouseX() {
@@ -171,7 +173,13 @@ public final class MekaFlowClientForge {
                 * minecraft.getWindow().getGuiScaledHeight() / (double) screenHeight;
     }
 
+    private static void onRegisterReloadListeners(RegisterClientReloadListenersEvent event) {
+        event.registerReloadListener((ResourceManagerReloadListener) manager -> ResourceIconRenderer.clearCache());
+    }
+
     private static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         ClientStockCache.clearOnDisconnect();
+        UnifiedRecipeCollector.resetOnDisconnect();
+        ChartSessionState.getInstance().clearOnDisconnect();
     }
 }

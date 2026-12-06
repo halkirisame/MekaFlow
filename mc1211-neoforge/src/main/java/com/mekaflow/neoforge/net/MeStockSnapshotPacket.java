@@ -108,15 +108,18 @@ public record MeStockSnapshotPacket(int requestId,
                 discarded++;
                 continue;
             }
-            int entryBytes = key.getBytes(StandardCharsets.UTF_8).length
-                    + value.getBytes(StandardCharsets.UTF_8).length + 10;
-            if (!clean.containsKey(key) && encodedBytes + entryBytes > MAX_PAYLOAD_BYTES) {
+            int keyBytes = key.getBytes(StandardCharsets.UTF_8).length;
+            int valueBytes = value.getBytes(StandardCharsets.UTF_8).length;
+            String previous = clean.get(key);
+            int deltaBytes = previous == null
+                    ? keyBytes + valueBytes + 10
+                    : valueBytes - previous.getBytes(StandardCharsets.UTF_8).length;
+            if ((previous == null && clean.size() >= MAX_ENTRIES)
+                    || encodedBytes + deltaBytes > MAX_PAYLOAD_BYTES) {
                 discarded++;
                 continue;
             }
-            if (!clean.containsKey(key)) {
-                encodedBytes += entryBytes;
-            }
+            encodedBytes += deltaBytes;
             clean.put(key, value);
         }
 

@@ -1,7 +1,6 @@
 plugins {
     id 'java-library'
     id 'idea'
-    id 'maven-publish'
     id 'net.neoforged.moddev' version '2.0.141'
 }
 
@@ -69,9 +68,10 @@ repositories {
 
 dependencies {
     // Pure-Java :core engine via Gradle Composite Build (dev runtime + Jar-in-Jar)
-    implementation 'com.mekaflow:mekaflow-core:0.1.1'
-    additionalRuntimeClasspath 'com.mekaflow:mekaflow-core:0.1.1'
-    jarJar('com.mekaflow:mekaflow-core:0.1.1')
+    def coreArtifact = "com.mekaflow:mekaflow-core:${core_version}"
+    implementation coreArtifact
+    additionalRuntimeClasspath coreArtifact
+    jarJar(coreArtifact)
 
     // Optional recipe viewers (compileOnly API; JEI present on dev client runtime)
     compileOnly "mezz.jei:jei-${minecraft_version}-common-api:${jei_version}"

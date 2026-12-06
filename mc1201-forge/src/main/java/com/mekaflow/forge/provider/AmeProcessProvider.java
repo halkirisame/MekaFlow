@@ -131,19 +131,8 @@ public final class AmeProcessProvider implements ModProcessProvider {
         return List.copyOf(result);
     }
 
-    /**
-     * Mekanism: Empowered's own {@code maxUpgradeMultiplier} (20 by default), read reflectively from its Kotlin
-     * config object.
-     */
     private static double empoweredMultiplier() {
-        try {
-            Class<?> config = Class.forName("dev.lapis256.mekanism_empowered.common.config.MekEmpGeneralConfig");
-            Object instance = config.getField("INSTANCE").get(null);
-            double multiplier = toDouble(config.getMethod("getMaxUpgradeMultiplier").invoke(instance));
-            return Double.isFinite(multiplier) && multiplier >= 1.0d ? multiplier : DEFAULT_EMPOWERED_MULTIPLIER;
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException exception) {
-            return DEFAULT_EMPOWERED_MULTIPLIER;
-        }
+        return MekanismProcessProvider.empoweredMultiplier();
     }
 
     /**

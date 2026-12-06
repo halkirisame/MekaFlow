@@ -10,11 +10,14 @@ import net.minecraft.world.item.ItemStack;
 import org.slf4j.Logger;
 
 import java.math.BigInteger;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -48,6 +51,8 @@ public final class ClientStockCache {
     private static volatile int lastServerRequestId;
     private static volatile Map<ResourceKey, BigRational> serverSnapshot = Map.of();
     private static volatile Map<ResourceKey, BigRational> clientTerminalSnapshot = Map.of();
+    private static final Map<Integer, Set<ResourceKey>> PENDING_SERVER_QUERIES = new HashMap<>();
+    private static volatile Set<ResourceKey> queriedServerKeys;
 
     private ClientStockCache() {
     }
@@ -61,6 +66,8 @@ public final class ClientStockCache {
             if (!present) {
                 serverSnapshot = Map.of();
                 lastServerRequestId = 0;
+                PENDING_SERVER_QUERIES.clear();
+                queriedServerKeys = null;
                 source = clientTerminalSnapshot.isEmpty()
                         ? StockSource.INVENTORY_ONLY
                         : StockSource.CLIENT_TERMINAL_CACHE;
@@ -97,6 +104,34 @@ public final class ClientStockCache {
     }
 
     /**
+     * Records the exact set of resources requested in an outgoing server query so that when the
+     * snapshot arrives (which omits zero-stock keys), queried keys confirmed as zero are never
+     * resurrected from the stale client terminal cache.
+     */
+    public static void recordPendingServerQuery(int requestId, Collection<ResourceKey> queriedResources) {
+        if (requestId <= 0) {
+            return;
+        }
+        Set<ResourceKey> keys = new HashSet<>();
+        if (queriedResources != null) {
+            for (ResourceKey key : queriedResources) {
+                if (key != null) {
+                    keys.add(key);
+                }
+            }
+        }
+        synchronized (LOCK) {
+            if (requestId < lastServerRequestId) {
+                return;
+            }
+            if (PENDING_SERVER_QUERIES.size() > 32) {
+                PENDING_SERVER_QUERIES.clear();
+            }
+            PENDING_SERVER_QUERIES.put(requestId, Set.copyOf(keys));
+        }
+    }
+
+    /**
      * Applies an exact S2C snapshot. Only non-zero, correctly formed entries are kept.
      */
     public static void applyServerSnapshot(int requestId,
@@ -111,12 +146,20 @@ public final class ClientStockCache {
                 : System.currentTimeMillis();
 
         synchronized (LOCK) {
+            if (!serverModPresent || requestId < lastServerRequestId) {
+                return;
+            }
             lastServerRequestId = requestId;
             if (gridAvailable) {
+                Set<ResourceKey> recorded = PENDING_SERVER_QUERIES.remove(requestId);
+                PENDING_SERVER_QUERIES.keySet().removeIf(id -> id <= requestId);
+                queriedServerKeys = recorded;
                 serverSnapshot = parsed;
                 source = StockSource.SERVER_LIVE;
                 lastUpdatedEpochMs = timestamp;
             } else {
+                PENDING_SERVER_QUERIES.clear();
+                queriedServerKeys = null;
                 serverSnapshot = Map.of();
                 source = clientTerminalSnapshot.isEmpty()
                         ? StockSource.INVENTORY_ONLY
@@ -150,9 +193,12 @@ public final class ClientStockCache {
             clientTerminalUpdatedEpochMs = timestamp;
             sourceChanged = false;
             if (!serverModPresent || source != StockSource.SERVER_LIVE) {
-                sourceChanged = source != StockSource.CLIENT_TERMINAL_CACHE;
-                source = StockSource.CLIENT_TERMINAL_CACHE;
-                lastUpdatedEpochMs = timestamp;
+                StockSource nextSource = copy.isEmpty()
+                        ? StockSource.INVENTORY_ONLY
+                        : StockSource.CLIENT_TERMINAL_CACHE;
+                sourceChanged = source != nextSource;
+                source = nextSource;
+                lastUpdatedEpochMs = copy.isEmpty() ? 0L : timestamp;
             }
         }
         if (changed || sourceChanged) {
@@ -202,6 +248,8 @@ public final class ClientStockCache {
             lastUpdatedEpochMs = 0L;
             clientTerminalUpdatedEpochMs = 0L;
             lastServerRequestId = 0;
+            PENDING_SERVER_QUERIES.clear();
+            queriedServerKeys = null;
         }
         notifyListeners();
     }
@@ -220,7 +268,20 @@ public final class ClientStockCache {
 
     private static Map<ResourceKey, BigRational> effectiveMeStockLocked() {
         return switch (source) {
-            case SERVER_LIVE -> serverSnapshot;
+            case SERVER_LIVE -> {
+                if (clientTerminalSnapshot.isEmpty() || queriedServerKeys == null) {
+                    yield serverSnapshot;
+                }
+                // Fill newly expanded nodes not yet covered by the latest server query from terminal cache,
+                // while never resurrecting keys that were queried and confirmed zero on the live server.
+                Map<ResourceKey, BigRational> combined = new HashMap<>(serverSnapshot);
+                for (Map.Entry<ResourceKey, BigRational> entry : clientTerminalSnapshot.entrySet()) {
+                    if (!queriedServerKeys.contains(entry.getKey())) {
+                        combined.putIfAbsent(entry.getKey(), entry.getValue());
+                    }
+                }
+                yield Collections.unmodifiableMap(combined);
+            }
             case CLIENT_TERMINAL_CACHE -> clientTerminalSnapshot;
             case INVENTORY_ONLY -> Map.of();
         };

@@ -30,7 +30,7 @@ public record ServerHelloPacket(int protocolVersion) {
 
     public void handle(Supplier<NetworkEvent.Context> contextSupplier) {
         NetworkEvent.Context context = contextSupplier.get();
-        try {
+        context.enqueueWork(() -> {
             if (protocolVersion == MekaFlowNetwork.PROTOCOL_VERSION) {
                 DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
                         () -> () -> ClientStockCache.setServerModPresent(true));
@@ -39,8 +39,7 @@ public record ServerHelloPacket(int protocolVersion) {
                                 + "falling back to the local ME terminal cache",
                         protocolVersion, MekaFlowNetwork.PROTOCOL_VERSION);
             }
-        } finally {
-            context.setPacketHandled(true);
-        }
+        });
+        context.setPacketHandled(true);
     }
 }

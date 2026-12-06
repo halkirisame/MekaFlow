@@ -60,7 +60,7 @@ final class JeiNavigationAdapter {
         ResourceLocation id = ResourceLocation.tryParse(resource.id());
         if (id != null && resource.kind() == ResourceKind.ITEM && resource.variantHash().isEmpty()) {
             Item item = ForgeRegistries.ITEMS.getValue(id);
-            if (item != Items.AIR) {
+            if (item != null && item != Items.AIR) {
                 Optional<ITypedIngredient<ItemStack>> typed =
                         manager.createTypedIngredient(VanillaTypes.ITEM_STACK, new ItemStack(item));
                 if (typed.isPresent()) {

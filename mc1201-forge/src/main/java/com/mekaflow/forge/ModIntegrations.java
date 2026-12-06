@@ -19,6 +19,8 @@ public final class ModIntegrations {
     public static final String ASTRAL_MEKANISM = "astral_mekanism";
     public static final String MEKANISM_EXTRAS = "mekanism_extras";
     public static final String MEKANISM_EMPOWERED = "mekanism_empowered";
+    public static final String EVOLVED_MEKANISM = "evolvedmekanism";
+    public static final String EVOLVED_MEKANISM_EXTRAS = "emextras";
 
     private ModIntegrations() {
     }
@@ -30,7 +32,7 @@ public final class ModIntegrations {
     public static String detectSummary() {
         List<String> present = new ArrayList<>();
         for (String id : List.of(JEI, EMI, MEKANISM, AE2, APPMEK, ASTRAL_MEKANISM, MEKANISM_EXTRAS,
-                MEKANISM_EMPOWERED)) {
+                MEKANISM_EMPOWERED, EVOLVED_MEKANISM, EVOLVED_MEKANISM_EXTRAS)) {
             if (isLoaded(id)) {
                 present.add(id);
             }

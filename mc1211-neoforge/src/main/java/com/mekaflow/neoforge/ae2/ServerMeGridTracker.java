@@ -76,6 +76,16 @@ public final class ServerMeGridTracker {
         }
     }
 
+    /** Clears only the tracked grid reference while preserving the query rate-limit timestamp. */
+    private static void forgetGrid(UUID playerId) {
+        if (playerId == null) {
+            return;
+        }
+        synchronized (LOCK) {
+            TRACKED.remove(playerId);
+        }
+    }
+
     public static void forget(UUID playerId) {
         if (playerId == null) {
             return;
@@ -123,13 +133,13 @@ public final class ServerMeGridTracker {
         try {
             IGridNode node = tracked.node().get();
             if (node == null || !node.isActive()) {
-                forget(playerId);
+                forgetGrid(playerId);
                 return Optional.of(MeStockQueryResult.unavailable(now));
             }
 
             IGrid grid = node.getGrid();
             if (grid == null || grid.isEmpty()) {
-                forget(playerId);
+                forgetGrid(playerId);
                 return Optional.of(MeStockQueryResult.unavailable(now));
             }
 
@@ -150,7 +160,7 @@ public final class ServerMeGridTracker {
         } catch (RuntimeException exception) {
             LOGGER.warn("Unable to read the AE2 ME grid inventory for {}: {}",
                     playerId, exception.getMessage());
-            forget(playerId);
+            forgetGrid(playerId);
             return Optional.of(MeStockQueryResult.unavailable(now));
         }
     }
@@ -158,10 +168,17 @@ public final class ServerMeGridTracker {
     private static Map<String, String> collect(KeyCounter cachedInventory,
                                                Iterable<String> canonicalKeys) {
         Set<String> requested = new HashSet<>();
+        Set<String> requestedIds = new HashSet<>();
         if (canonicalKeys != null) {
             for (String key : canonicalKeys) {
-                if (key != null) {
-                    requested.add(key);
+                if (key == null) {
+                    continue;
+                }
+                requested.add(key);
+                try {
+                    requestedIds.add(ResourceKey.parseCanonical(key, "").id());
+                } catch (IllegalArgumentException ignored) {
+                    // Unparseable key will never match a mapped ResourceKey
                 }
             }
         }
@@ -173,6 +190,11 @@ public final class ServerMeGridTracker {
         for (AEKey aeKey : cachedInventory.keySet()) {
             long amount = cachedInventory.get(aeKey);
             if (amount <= 0L) {
+                continue;
+            }
+            // Cheap ID pre-filter avoids allocating ItemStack + NBT hash + display name for unrelated ME entries
+            var aeId = aeKey.getId();
+            if (aeId != null && !requestedIds.contains(aeId.toString())) {
                 continue;
             }
             Optional<ResourceKey> mapped = Ae2StockMapper.mapKey(aeKey);
